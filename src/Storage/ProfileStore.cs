@@ -47,7 +47,24 @@ namespace Jdm11Control.Storage
 
         public AppDataState Load()
         {
-            string pathToRead = File.Exists(_primaryPath) ? _primaryPath : (File.Exists(_fallbackPath) ? _fallbackPath : null);
+            bool hasPrimary = File.Exists(_primaryPath);
+            bool hasFallback = File.Exists(_fallbackPath);
+            string pathToRead = null;
+            if (hasPrimary && hasFallback)
+            {
+                pathToRead = File.GetLastWriteTimeUtc(_fallbackPath) > File.GetLastWriteTimeUtc(_primaryPath)
+                    ? _fallbackPath
+                    : _primaryPath;
+            }
+            else if (hasPrimary)
+            {
+                pathToRead = _primaryPath;
+            }
+            else if (hasFallback)
+            {
+                pathToRead = _fallbackPath;
+            }
+
             AppDataState state = null;
 
             if (pathToRead != null)
@@ -153,6 +170,21 @@ namespace Jdm11Control.Storage
             if (p.Config == null) p.Config = Jdm11Constants.CreateDefaultConfig();
             if (p.Config.DpiValues == null || p.Config.DpiValues.Length < 6)
                 p.Config.DpiValues = Jdm11Constants.CreateDefaultConfig().DpiValues;
+            for (int i = 0; i < 6; i++)
+            {
+                int v = p.Config.DpiValues[i];
+                if (v < 200) v = 200;
+                if (v > 24000) v = 24000;
+                p.Config.DpiValues[i] = v;
+            }
+            if (p.Config.DpiCount < 1) p.Config.DpiCount = 1;
+            if (p.Config.DpiCount > 6) p.Config.DpiCount = 6;
+            if (p.Config.DpiIndex < 0) p.Config.DpiIndex = 0;
+            if (p.Config.DpiIndex >= p.Config.DpiCount) p.Config.DpiIndex = p.Config.DpiCount - 1;
+            if (p.Config.ReportRate < 0) p.Config.ReportRate = 0;
+            if (p.Config.ReportRate > 3) p.Config.ReportRate = 3;
+            if (p.Config.ScrollFlag < 0 || p.Config.ScrollFlag > 1) p.Config.ScrollFlag = 0;
+
             if (p.MouseKeys == null || p.MouseKeys.Count < 6)
                 p.MouseKeys = new List<MouseKeyMapping>(Jdm11Constants.CreateDefaultMouseKeys());
             if (p.DpiColors == null || p.DpiColors.Length < 6)

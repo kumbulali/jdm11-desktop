@@ -126,7 +126,7 @@ namespace Jdm11Control.Protocol
             cmd[0] = 0; cmd[1] = 85; cmd[2] = 3;
             bool ok;
             byte[] t = SendCommand(cmd, out ok);
-            if (!ok || t.Length < 26) return "0.0.0";
+            if (!ok || t.Length < 26 || t[0] != 170 || t[1] != 3) return "0.0.0";
             return FormatDigitVersion(t[23], t[24], t[25]);
         }
 
@@ -136,7 +136,7 @@ namespace Jdm11Control.Protocol
             cmd[0] = 0; cmd[1] = 85; cmd[2] = 4;
             bool ok;
             byte[] t = SendCommand(cmd, out ok);
-            if (!ok || t.Length < 37) return "0.0.0";
+            if (!ok || t.Length < 37 || t[0] != 170 || t[1] != 4) return "0.0.0";
             return FormatDigitVersion(t[32], t[34], t[36]);
         }
 
@@ -154,7 +154,7 @@ namespace Jdm11Control.Protocol
             cmd[0] = 0; cmd[1] = 85; cmd[2] = 237; cmd[3] = 1;
             bool ok;
             byte[] t = SendCommand(cmd, out ok);
-            if (!ok || t.Length < 9) return 0;
+            if (!ok || t.Length < 9 || t[0] != 170 || t[1] != 237) return 0;
             return t[8];
         }
 
@@ -272,11 +272,27 @@ namespace Jdm11Control.Protocol
 
         public MouseConfig GetMouseConfigInfo()
         {
+            bool timedOut;
+            return GetMouseConfigInfo(out timedOut);
+        }
+
+        public MouseConfig GetMouseConfigInfo(out bool timedOut)
+        {
             byte[] cmd = new byte[65];
             cmd[0] = 0; cmd[1] = 85; cmd[2] = 14; cmd[3] = 1; cmd[4] = 11; cmd[5] = 48;
             bool ok;
             byte[] t = SendCommand(cmd, out ok);
-            if (!ok || t.Length < 55) return Jdm11Constants.CreateDefaultConfig();
+            if (!ok || t.Length < 55)
+            {
+                timedOut = true;
+                return Jdm11Constants.CreateDefaultConfig();
+            }
+            if ((t[0] != 0 && t[0] != 170) || (t[0] == 170 && t[1] != 14))
+            {
+                timedOut = true;
+                return Jdm11Constants.CreateDefaultConfig();
+            }
+            timedOut = false;
 
             bool allZero = t[13] == 0 && t[14] == 0 && t[15] == 0;
             bool allFf = t[13] == 255 && t[14] == 255 && t[15] == 255;

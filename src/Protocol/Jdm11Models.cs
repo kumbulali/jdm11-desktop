@@ -105,6 +105,7 @@ namespace Jdm11Control.Protocol
         public MacroDefinition()
         {
             Name = "";
+            LoopType = 0; // firmware 0 = Run once / cycle
             CycleCount = 1;
             Actions = new List<MacroAction>();
         }

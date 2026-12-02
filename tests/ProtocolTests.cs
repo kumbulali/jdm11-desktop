@@ -388,6 +388,152 @@ namespace Jdm11Control.Tests
             Localization.CurrentLang = "tr_TR";
         }
 
+        private static void Test_PinnedOverlappedHelperAndReplyFilter()
+        {
+            AssertTrue(!HidDevice.IsCommandReplyReport(new byte[] { 0xAA, 0xFA, 0, 0 }), "Filter AA FA");
+            AssertTrue(!HidDevice.IsCommandReplyReport(new byte[] { 0xAA, 0x30, 0, 0 }), "Filter AA 30");
+            AssertTrue(!HidDevice.IsCommandReplyReport(new byte[] { 0xAA, 0xED, 0, 0 }), "Filter AA ED");
+            AssertTrue(HidDevice.IsCommandReplyReport(new byte[] { 0xAA, 0x0E, 0, 0 }), "Allow AA 0E");
+            AssertTrue(HidDevice.IsCommandReplyReport(new byte[] { 0xAA, 0x08, 0, 0 }), "Allow AA 08");
+
+            IntPtr ovPtr, bufPtr;
+            using (System.Threading.ManualResetEvent evt = new System.Threading.ManualResetEvent(false))
+            {
+                HidDevice.AllocateUnmanagedOverlapped(65, evt.SafeWaitHandle.DangerousGetHandle(), out ovPtr, out bufPtr);
+                try
+                {
+                    AssertTrue(ovPtr != IntPtr.Zero && bufPtr != IntPtr.Zero, "Allocated unmanaged OVERLAPPED + buffer");
+                }
+                finally
+                {
+                    HidDevice.FreeUnmanagedOverlapped(ovPtr, bufPtr);
+                }
+            }
+        }
+
+        private static void Test_MacroLoopTypeFirmwareMapping()
+        {
+            MacroDefinition def = new MacroDefinition();
+            AssertEqual(0, def.LoopType, "Default MacroDefinition.LoopType is 0 (once)");
+            AssertEqual(4, Jdm11Constants.MacroLoopFirmwareValues.Length, "4 macro loop modes");
+            // Firmware codes: 2=while held, 3=other key, 4=same key, 0=once
+            AssertEqual(2, Jdm11Constants.MacroLoopFirmwareValues[0], "Index 0 -> firmware 2");
+            AssertEqual(3, Jdm11Constants.MacroLoopFirmwareValues[1], "Index 1 -> firmware 3");
+            AssertEqual(4, Jdm11Constants.MacroLoopFirmwareValues[2], "Index 2 -> firmware 4");
+            AssertEqual(0, Jdm11Constants.MacroLoopFirmwareValues[3], "Index 3 -> firmware 0");
+            AssertEqual(3, Jdm11Constants.FirmwareLoopTypeToUiIndex(0), "Firmware 0 -> UI index 3");
+            AssertEqual(0, Jdm11Constants.FirmwareLoopTypeToUiIndex(2), "Firmware 2 -> UI index 0");
+        }
+
+        private static void Test_MacroPanelButtonsNotClipped()
+        {
+            using (MainForm form = new MainForm())
+            {
+                form.Size = new System.Drawing.Size(1080, 720);
+                IntPtr h = form.Handle;
+                form.ShowMacroTabForTest();
+                form.PerformLayout();
+                MacroPanel mp = form.MacroPanelForTest;
+                mp.PerformLayout();
+                AssertTrue(mp.UploadButtonBounds.Bottom <= mp.UploadButtonContainerClientHeight,
+                    string.Format("Upload button clipped: bottom={0}, container={1}", mp.UploadButtonBounds.Bottom, mp.UploadButtonContainerClientHeight));
+                AssertTrue(mp.DeleteStepButtonBounds.Bottom <= mp.StepButtonsContainerClientHeight,
+                    string.Format("DeleteStep button clipped: bottom={0}, container={1}", mp.DeleteStepButtonBounds.Bottom, mp.StepButtonsContainerClientHeight));
+            }
+        }
+
+        private static void Test_ShouldReconnectLogic()
+        {
+            AssertTrue(MainForm.ShouldReconnect(true, "pathA", "pathA", true), "Refresh forces reconnect");
+            AssertTrue(MainForm.ShouldReconnect(false, "pathA", "pathA", false), "Disconnected forces reconnect");
+            AssertTrue(MainForm.ShouldReconnect(true, "pathA", "pathB", false), "Path change triggers reconnect");
+            AssertTrue(!MainForm.ShouldReconnect(true, "pathA", "pathA", false), "Same live path skips reconnect");
+        }
+
+        private static void Test_SleepingMouseDoesNotOverwriteLocalProfile()
+        {
+            MouseProfile local = ProfileStore.CreateDefaultProfile();
+            local.Config.DpiValues[0] = 1550;
+            MouseConfig hwTimedOut = Jdm11Constants.CreateDefaultConfig();
+            bool applied = MainForm.ApplyHardwareSyncIfAwake(local, 0, true, Jdm11Constants.CreateDefaultMouseKeys(), hwTimedOut);
+            AssertTrue(!applied, "Sleeping + timeout must not overwrite local profile");
+            AssertEqual(1550, local.Config.DpiValues[0], "Local DPI preserved on sleep");
+        }
+
+        private static void Test_CommandRejectsMismatchedHeader()
+        {
+            MockHidTransport hid = new MockHidTransport(Jdm11Constants.VendorIdDongle);
+            byte[] wrongBatteryReply = new byte[64];
+            wrongBatteryReply[0] = 0xAA; wrongBatteryReply[1] = 0x30; wrongBatteryReply[13] = 50;
+            hid.ReplyQueue.Enqueue(wrongBatteryReply);
+
+            Jdm11Client client = new Jdm11Client(hid);
+            bool timedOut;
+            MouseConfig cfg = client.GetMouseConfigInfo(out timedOut);
+            AssertTrue(timedOut, "Mismatched 0xAA 0x30 header rejected as invalid/timeout");
+            AssertEqual(800, cfg.DpiValues[0], "Fallback default returned on mismatched header");
+        }
+
+        private static void Test_NormalizeProfileClampsInvalidBounds()
+        {
+            string tmpFile = Path.Combine(Path.GetTempPath(), "jdm11_bad_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                File.WriteAllText(tmpFile, "{\"Name\":\"Bad\",\"MouseKeys\":[{\"Index\":0,\"Type\":32,\"Code1\":1},{\"Index\":1,\"Type\":32,\"Code1\":2},{\"Index\":2,\"Type\":32,\"Code1\":4},{\"Index\":3,\"Type\":32,\"Code1\":8},{\"Index\":4,\"Type\":32,\"Code1\":16},{\"Index\":5,\"Type\":33,\"Code1\":85}],\"Config\":{\"DpiCount\":99,\"DpiIndex\":-3,\"ReportRate\":12,\"ScrollFlag\":5,\"DpiValues\":[10,99999,800,1600,3200,6400]}}");
+                ProfileStore store = new ProfileStore(tmpFile, tmpFile);
+                MouseProfile p = store.ImportProfile(tmpFile);
+                AssertEqual(6, p.Config.DpiCount, "Clamped DpiCount");
+                AssertEqual(0, p.Config.DpiIndex, "Clamped DpiIndex");
+                AssertEqual(3, p.Config.ReportRate, "Clamped ReportRate");
+                AssertEqual(0, p.Config.ScrollFlag, "Clamped ScrollFlag");
+                AssertEqual(200, p.Config.DpiValues[0], "Clamped min DPI");
+                AssertEqual(24000, p.Config.DpiValues[1], "Clamped max DPI");
+            }
+            finally { try { File.Delete(tmpFile); } catch { } }
+        }
+
+        private static void Test_MacroDeleteReindexesKeyBindings()
+        {
+            MouseKeyMapping[] keys = Jdm11Constants.CreateDefaultMouseKeys();
+            keys[3] = new MouseKeyMapping { Index = 3, KeyName = "MacroA", Type = 112, Code1 = 0, Code2 = 1, Code3 = 0 };
+            keys[4] = new MouseKeyMapping { Index = 4, KeyName = "MacroB", Type = 112, Code1 = 1, Code2 = 2, Code3 = 2 };
+            List<MacroDefinition> remaining = new List<MacroDefinition> { new MacroDefinition { Name = "MacroB", LoopType = 2 } };
+
+            Jdm11Constants.ReindexBindingsOnMacroDelete(keys, 0, remaining);
+            AssertEqual((byte)32, keys[3].Type, "Deleted macro binding reset to default Backward");
+            AssertEqual((byte)8, keys[3].Code1, "Deleted macro binding default Backward code1=8");
+            AssertEqual((byte)112, keys[4].Type, "Following macro binding stays macro");
+            AssertEqual((byte)0, keys[4].Code1, "Following macro binding shifted index 1->0");
+        }
+
+        private static void Test_ProfileStorePrefersNewerFallbackWhenBothExist()
+        {
+            string tmpDir = Path.Combine(Path.GetTempPath(), "jdm11_newer_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                string primary = Path.Combine(tmpDir, "primary.json");
+                string fallback = Path.Combine(tmpDir, "fallback.json");
+                ProfileStore s1 = new ProfileStore(primary, fallback);
+                AppDataState st1 = new AppDataState();
+                st1.Profiles.Add(ProfileStore.CreateDefaultProfile());
+                st1.Profiles[0].Config.DpiValues[0] = 1100;
+                s1.Save(st1);
+                File.SetLastWriteTimeUtc(primary, DateTime.UtcNow.AddMinutes(-10));
+
+                ProfileStore s2 = new ProfileStore(fallback, fallback);
+                AppDataState st2 = new AppDataState();
+                st2.Profiles.Add(ProfileStore.CreateDefaultProfile());
+                st2.Profiles[0].Config.DpiValues[0] = 2200;
+                s2.Save(st2);
+                File.SetLastWriteTimeUtc(fallback, DateTime.UtcNow);
+
+                AppDataState loaded = new ProfileStore(primary, fallback).Load();
+                AssertEqual(2200, loaded.Profiles[0].Config.DpiValues[0], "Newer fallback file preferred over older primary");
+            }
+            finally { try { Directory.Delete(tmpDir, true); } catch { } }
+        }
+
         private static void Test_MainFormInstantiatesCleanly()
         {
             using (MainForm form = new MainForm())
@@ -416,6 +562,15 @@ namespace Jdm11Control.Tests
             RunTest("Test_ProfileExportImportRoundTrip", Test_ProfileExportImportRoundTrip);
             RunTest("Test_LocalizationTrAndEn", Test_LocalizationTrAndEn);
             RunTest("Test_MainFormInstantiatesCleanly", Test_MainFormInstantiatesCleanly);
+            RunTest("Test_PinnedOverlappedHelperAndReplyFilter", Test_PinnedOverlappedHelperAndReplyFilter);
+            RunTest("Test_MacroLoopTypeFirmwareMapping", Test_MacroLoopTypeFirmwareMapping);
+            RunTest("Test_MacroPanelButtonsNotClipped", Test_MacroPanelButtonsNotClipped);
+            RunTest("Test_ShouldReconnectLogic", Test_ShouldReconnectLogic);
+            RunTest("Test_SleepingMouseDoesNotOverwriteLocalProfile", Test_SleepingMouseDoesNotOverwriteLocalProfile);
+            RunTest("Test_CommandRejectsMismatchedHeader", Test_CommandRejectsMismatchedHeader);
+            RunTest("Test_NormalizeProfileClampsInvalidBounds", Test_NormalizeProfileClampsInvalidBounds);
+            RunTest("Test_MacroDeleteReindexesKeyBindings", Test_MacroDeleteReindexesKeyBindings);
+            RunTest("Test_ProfileStorePrefersNewerFallbackWhenBothExist", Test_ProfileStorePrefersNewerFallbackWhenBothExist);
 
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;

@@ -15,8 +15,30 @@ namespace Jdm11Control.UI
         private AppDataState _state;
         private HidDevice _hidDevice;
         private Jdm11Client _client;
+        private readonly object _connLock = new object();
+        private bool _forceReconnect;
         private List<HidDeviceInfo> _foundDevices = new List<HidDeviceInfo>();
         private Timer _hotplugTimer;
+
+        public MacroPanel MacroPanelForTest { get { return _macroPanel; } }
+        public void ShowMacroTabForTest() { SwitchTab(3); }
+
+        public static bool ShouldReconnect(bool hasConnectedClient, string currentDevicePath, string selectedDevicePath, bool forceRefresh)
+        {
+            if (forceRefresh || !hasConnectedClient) return true;
+            return !string.Equals(currentDevicePath, selectedDevicePath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ApplyHardwareSyncIfAwake(MouseProfile localProfile, int connectStatus, bool configTimedOut, MouseKeyMapping[] hwKeys, MouseConfig hwCfg)
+        {
+            if (localProfile == null) return false;
+            if (connectStatus == 0 && configTimedOut) return false;
+            if (hwKeys != null && hwKeys.Length >= 6)
+                localProfile.MouseKeys = new List<MouseKeyMapping>(hwKeys);
+            if (!configTimedOut && hwCfg != null)
+                localProfile.Config = hwCfg;
+            return true;
+        }
 
         private Label _lblTitle;
         private ComboBox _cmbDevices;
@@ -118,7 +140,11 @@ namespace Jdm11Control.UI
                 if (_cmbDevices.SelectedIndex >= 0 && _cmbDevices.SelectedIndex < _foundDevices.Count)
                 {
                     HidDeviceInfo chosen = _foundDevices[_cmbDevices.SelectedIndex];
-                    if (_hidDevice == null || _hidDevice.VendorId != chosen.VendorId)
+                    string curPath = _hidDevice != null ? _hidDevice.DevicePath : null;
+                    bool hasClient = _client != null && _client.IsConnected;
+                    bool force = _forceReconnect;
+                    _forceReconnect = false;
+                    if (ShouldReconnect(hasClient, curPath, chosen.DevicePath, force))
                         ConnectToDeviceAsync(chosen);
                 }
             };
@@ -126,7 +152,7 @@ namespace Jdm11Control.UI
             _btnRefresh = Theme.CreateButton("", false);
             _btnRefresh.Width = 84;
             _btnRefresh.Margin = new Padding(4, 1, 8, 0);
-            _btnRefresh.Click += delegate { ScanAndConnectAsync(); };
+            _btnRefresh.Click += delegate { _forceReconnect = true; ScanAndConnectAsync(); };
 
             _lblBattery = Theme.CreateLabel("-- %", Theme.FontBold, Theme.Success);
             _lblBattery.Margin = new Padding(4, 8, 12, 0);
@@ -211,7 +237,7 @@ namespace Jdm11Control.UI
 
             _macroDeviceTabs = new TabControl { Dock = DockStyle.Fill, Font = Theme.FontBase };
             TabPage tpMacro = new TabPage { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary };
-            _macroPanel = new MacroPanel(OnMacrosUploaded, SaveAndSyncMacrosLocal, ShowStatus);
+            _macroPanel = new MacroPanel(OnMacrosUploaded, SaveAndSyncMacrosLocal, OnMacroDeleted, ShowStatus);
             tpMacro.Controls.Add(_macroPanel);
 
             TabPage tpDevice = new TabPage { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary };
@@ -290,14 +316,22 @@ namespace Jdm11Control.UI
         private void OnKeysEdited(MouseKeyMapping[] keys)
         {
             SaveState();
-            if (_client != null && _client.IsConnected)
+            Jdm11Client client = _client;
+            if (client != null && client.IsConnected)
             {
                 MouseKeyMapping[] snapshot = new MouseKeyMapping[keys.Length];
                 for (int i = 0; i < keys.Length; i++) snapshot[i] = keys[i].Clone();
                 Task.Run(delegate
                 {
-                    _client.SetMouseKeys(snapshot);
-                    SafeUi(delegate { ShowStatus(Localization.T("savedMsg"), false); });
+                    try
+                    {
+                        client.SetMouseKeys(snapshot);
+                        SafeUi(delegate { ShowStatus(Localization.T("savedMsg"), false); });
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeUi(delegate { ShowStatus(ex.Message, true); });
+                    }
                 });
             }
         }
@@ -305,13 +339,21 @@ namespace Jdm11Control.UI
         private void OnConfigEdited(MouseConfig cfg)
         {
             SaveState();
-            if (_client != null && _client.IsConnected)
+            Jdm11Client client = _client;
+            if (client != null && client.IsConnected)
             {
                 MouseConfig snapshot = cfg.Clone();
                 Task.Run(delegate
                 {
-                    _client.SetMouseConfigData(snapshot);
-                    SafeUi(delegate { ShowStatus(Localization.T("savedMsg"), false); });
+                    try
+                    {
+                        client.SetMouseConfigData(snapshot);
+                        SafeUi(delegate { ShowStatus(Localization.T("savedMsg"), false); });
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeUi(delegate { ShowStatus(ex.Message, true); });
+                    }
                 });
             }
         }
@@ -328,19 +370,43 @@ namespace Jdm11Control.UI
             _keyPanel.RefreshMacroList();
         }
 
+        private void OnMacroDeleted(int deletedIndex)
+        {
+            for (int i = 0; i < _state.Profiles.Count; i++)
+                Jdm11Constants.ReindexBindingsOnMacroDelete(_state.Profiles[i].MouseKeys, deletedIndex, _state.Macros);
+            SaveAndSyncMacrosLocal();
+            Jdm11Client client = _client;
+            if (client != null && client.IsConnected)
+            {
+                MouseKeyMapping[] keysSnapshot = ActiveProfile.MouseKeys.ToArray();
+                Task.Run(delegate
+                {
+                    try { client.SetMouseKeys(keysSnapshot); } catch { }
+                });
+            }
+        }
+
         private void OnMacrosUploaded()
         {
             SaveAndSyncMacrosLocal();
-            if (_client != null && _client.IsConnected)
+            Jdm11Client client = _client;
+            if (client != null && client.IsConnected)
             {
                 List<MacroDefinition> snapshot = new List<MacroDefinition>();
                 for (int i = 0; i < _state.Macros.Count; i++) snapshot.Add(_state.Macros[i].Clone());
                 MouseKeyMapping[] keysSnapshot = ActiveProfile.MouseKeys.ToArray();
                 Task.Run(delegate
                 {
-                    _client.SetMacro(snapshot);
-                    _client.SetMouseKeys(keysSnapshot);
-                    SafeUi(delegate { ShowStatus(Localization.T("savedMsg"), false); });
+                    try
+                    {
+                        client.SetMacro(snapshot);
+                        client.SetMouseKeys(keysSnapshot);
+                        SafeUi(delegate { ShowStatus(Localization.T("savedMsg"), false); });
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeUi(delegate { ShowStatus(ex.Message, true); });
+                    }
                 });
             }
         }
@@ -353,12 +419,20 @@ namespace Jdm11Control.UI
             _state.Macros.Clear();
             SaveState();
             BindCurrentProfile();
-            if (_client != null && _client.IsConnected)
+            Jdm11Client client = _client;
+            if (client != null && client.IsConnected)
             {
                 Task.Run(delegate
                 {
-                    _client.RestoreFactorySettings();
-                    SafeUi(delegate { ShowStatus(Localization.T("resetDoneMsg"), false); });
+                    try
+                    {
+                        client.RestoreFactorySettings();
+                        SafeUi(delegate { ShowStatus(Localization.T("resetDoneMsg"), false); });
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeUi(delegate { ShowStatus(ex.Message, true); });
+                    }
                 });
             }
             else
@@ -413,54 +487,83 @@ namespace Jdm11Control.UI
         {
             Task.Run(delegate
             {
-                try
+                lock (_connLock)
                 {
-                    DisconnectCurrent();
-                    HidDevice dev = HidDevice.Open(info);
-                    Jdm11Client client = new Jdm11Client(dev);
-                    client.LiveDpiOrRateChanged += delegate(int dpiIdx, int rate)
+                    try
                     {
+                        DisconnectCurrent();
+                        HidDevice dev = HidDevice.Open(info);
+                        Jdm11Client client = new Jdm11Client(dev);
+                        client.LiveDpiOrRateChanged += delegate(int dpiIdx, int rate)
+                        {
+                            SafeUi(delegate
+                            {
+                                ActiveProfile.Config.ReportRate = rate;
+                                _dpiPanel.UpdateLiveDpiIndex(dpiIdx);
+                                _perfPanel.UpdateLiveReportRate(rate);
+                            });
+                        };
+                        client.BatteryUpdated += delegate(int pct, int chg)
+                        {
+                            SafeUi(delegate { UpdateBatteryLabel(pct, chg); });
+                        };
+                        client.MouseStatusChanged += delegate(int status)
+                        {
+                            if (status != 0) SyncFromHardwareAsync(client, info);
+                        };
+
+                        _hidDevice = dev;
+                        _client = client;
+
+                        SyncFromHardwareInternal(client, info);
+                    }
+                    catch (Exception ex)
+                    {
+                        DisconnectCurrent();
                         SafeUi(delegate
                         {
-                            ActiveProfile.Config.ReportRate = rate;
-                            _dpiPanel.UpdateLiveDpiIndex(dpiIdx);
-                            _perfPanel.UpdateLiveReportRate(rate);
+                            _lblOfflineBanner.Visible = true;
+                            _lblBattery.Text = "-- %";
+                            ShowStatus(ex.Message, true);
                         });
-                    };
-                    client.BatteryUpdated += delegate(int pct, int chg)
-                    {
-                        SafeUi(delegate { UpdateBatteryLabel(pct, chg); });
-                    };
-
-                    _hidDevice = dev;
-                    _client = client;
-
-                    client.GetConnectStatus();
-                    client.GetMouseInfo();
-                    string mFw = client.GetVersionInfo();
-                    string dFw = info.IsWired ? "--" : client.GetDongleVersion();
-                    MouseKeyMapping[] hwKeys = client.GetMouseKeys(ActiveProfile.MouseKeys.ToArray());
-                    MouseConfig hwCfg = client.GetMouseConfigInfo();
-                    BatteryStatus bat = client.GetBatteryInfo(500);
-
-                    SafeUi(delegate
-                    {
-                        _lblOfflineBanner.Visible = false;
-                        _mouseFw = mFw;
-                        _dongleFw = dFw;
-                        MouseProfile p = ActiveProfile;
-                        p.MouseKeys = new List<MouseKeyMapping>(hwKeys);
-                        p.Config = hwCfg;
-                        SaveState();
-                        BindCurrentProfile();
-                        if (bat != null) UpdateBatteryLabel(bat.BatteryValue, bat.ChargeFlag);
-                        ShowStatus(info.IsWired ? Localization.T("wiredConnect") : Localization.T("2.4GConnect"), false);
-                    });
+                    }
                 }
-                catch (Exception ex)
+            });
+        }
+
+        private void SyncFromHardwareAsync(Jdm11Client client, HidDeviceInfo info)
+        {
+            Task.Run(delegate
+            {
+                lock (_connLock)
                 {
-                    SafeUi(delegate { ShowStatus(ex.Message, true); });
+                    if (_client != client || !client.IsConnected) return;
+                    SyncFromHardwareInternal(client, info);
                 }
+            });
+        }
+
+        private void SyncFromHardwareInternal(Jdm11Client client, HidDeviceInfo info)
+        {
+            int connStatus = client.GetConnectStatus();
+            client.GetMouseInfo();
+            string mFw = client.GetVersionInfo();
+            string dFw = info.IsWired ? "--" : client.GetDongleVersion();
+            MouseKeyMapping[] hwKeys = client.GetMouseKeys(ActiveProfile.MouseKeys.ToArray());
+            bool cfgTimedOut;
+            MouseConfig hwCfg = client.GetMouseConfigInfo(out cfgTimedOut);
+            BatteryStatus bat = client.GetBatteryInfo(500);
+
+            SafeUi(delegate
+            {
+                bool synced = ApplyHardwareSyncIfAwake(ActiveProfile, connStatus, cfgTimedOut, hwKeys, hwCfg);
+                _lblOfflineBanner.Visible = !synced;
+                _mouseFw = mFw;
+                _dongleFw = dFw;
+                if (synced) SaveState();
+                BindCurrentProfile();
+                if (bat != null) UpdateBatteryLabel(bat.BatteryValue, bat.ChargeFlag);
+                ShowStatus(info.IsWired ? Localization.T("wiredConnect") : Localization.T("2.4GConnect"), !synced);
             });
         }
 
@@ -528,6 +631,7 @@ namespace Jdm11Control.UI
         {
             if (m.Msg == NativeMethods.WM_DEVICECHANGE && (int)m.WParam == NativeMethods.DBT_DEVNODES_CHANGED)
             {
+                _forceReconnect = true;
                 _hotplugTimer.Stop();
                 _hotplugTimer.Start();
             }

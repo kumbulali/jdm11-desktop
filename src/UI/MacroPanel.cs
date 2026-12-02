@@ -13,6 +13,7 @@ namespace Jdm11Control.UI
         private IList<MacroDefinition> _macros = new List<MacroDefinition>();
         private Action _onMacrosChangedAndUpload;
         private Action _onMacrosChangedLocalOnly;
+        private Action<int> _onMacroDeleted;
         private Action<string, bool> _notify;
 
         private ListBox _lstMacros;
@@ -20,16 +21,23 @@ namespace Jdm11Control.UI
         private ComboBox _cmbLoopType;
         private Button _btnNew, _btnRename, _btnDelete, _btnUpload;
         private Button _btnRecord, _btnAddKey, _btnAddMouse, _btnAddDelay, _btnDelStep;
+        private Control _leftBtnsPanel, _stepBtnsPanel;
         private Label _lblRecordTip;
 
         private bool _isRecording;
         private Stopwatch _recWatch = new Stopwatch();
         private MacroInputFilter _filter;
 
-        public MacroPanel(Action onMacrosChangedAndUpload, Action onMacrosChangedLocalOnly, Action<string, bool> notify)
+        public Rectangle UploadButtonBounds { get { return _btnUpload.Bounds; } }
+        public int UploadButtonContainerClientHeight { get { return _leftBtnsPanel.ClientSize.Height; } }
+        public Rectangle DeleteStepButtonBounds { get { return _btnDelStep.Bounds; } }
+        public int StepButtonsContainerClientHeight { get { return _stepBtnsPanel.ClientSize.Height; } }
+
+        public MacroPanel(Action onMacrosChangedAndUpload, Action onMacrosChangedLocalOnly, Action<int> onMacroDeleted, Action<string, bool> notify)
         {
             _onMacrosChangedAndUpload = onMacrosChangedAndUpload;
             _onMacrosChangedLocalOnly = onMacrosChangedLocalOnly;
+            _onMacroDeleted = onMacroDeleted;
             _notify = notify;
             Dock = DockStyle.Fill;
             BackColor = Theme.BgDark;
@@ -70,29 +78,51 @@ namespace Jdm11Control.UI
             _lstMacros.SelectedIndexChanged += delegate { RefreshStepsList(); };
             left.Controls.Add(_lstMacros);
 
-            FlowLayoutPanel leftBtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 92, BackColor = Theme.Card, Padding = new Padding(0, 8, 0, 0) };
+            TableLayoutPanel leftBtns = new TableLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 92,
+                ColumnCount = 3,
+                RowCount = 2,
+                BackColor = Theme.Card,
+                Padding = new Padding(0, 8, 0, 0)
+            };
+            leftBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+            leftBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+            leftBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
+            leftBtns.RowStyles.Add(new RowStyle(SizeType.Absolute, 38f));
+            leftBtns.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
+            _leftBtnsPanel = leftBtns;
+
             _btnNew = Theme.CreateButton("", false);
-            _btnNew.Width = 96;
+            _btnNew.Dock = DockStyle.Fill;
+            _btnNew.Margin = new Padding(0, 0, 4, 4);
             _btnNew.Click += delegate { CreateMacro(); };
 
             _btnRename = Theme.CreateButton("", false);
-            _btnRename.Width = 108;
+            _btnRename.Dock = DockStyle.Fill;
+            _btnRename.Margin = new Padding(0, 0, 4, 4);
             _btnRename.Click += delegate { RenameSelectedMacro(); };
 
             _btnDelete = Theme.CreateButton("", false);
-            _btnDelete.Width = 72;
+            _btnDelete.Dock = DockStyle.Fill;
+            _btnDelete.Margin = new Padding(0, 0, 0, 4);
             _btnDelete.Click += delegate { DeleteSelectedMacro(); };
 
             _btnUpload = Theme.CreateButton("", true);
-            _btnUpload.Width = 286;
-            _btnUpload.Margin = new Padding(3, 6, 3, 0);
+            _btnUpload.Dock = DockStyle.Fill;
+            _btnUpload.Margin = new Padding(0, 4, 0, 0);
             _btnUpload.Click += delegate
             {
                 StopRecording();
                 if (_onMacrosChangedAndUpload != null) _onMacrosChangedAndUpload();
             };
 
-            leftBtns.Controls.AddRange(new Control[] { _btnNew, _btnRename, _btnDelete, _btnUpload });
+            leftBtns.Controls.Add(_btnNew, 0, 0);
+            leftBtns.Controls.Add(_btnRename, 1, 0);
+            leftBtns.Controls.Add(_btnDelete, 2, 0);
+            leftBtns.Controls.Add(_btnUpload, 0, 1);
+            leftBtns.SetColumnSpan(_btnUpload, 3);
             left.Controls.Add(leftBtns);
 
             // Right: Loop type, recording bar, steps list, manual adders
@@ -112,10 +142,15 @@ namespace Jdm11Control.UI
             _cmbLoopType.SelectedIndexChanged += delegate
             {
                 MacroDefinition m = SelectedMacro;
-                if (m != null && _cmbLoopType.SelectedIndex >= 0 && m.LoopType != _cmbLoopType.SelectedIndex)
+                int idx = _cmbLoopType.SelectedIndex;
+                if (m != null && idx >= 0 && idx < Jdm11Constants.MacroLoopFirmwareValues.Length)
                 {
-                    m.LoopType = _cmbLoopType.SelectedIndex;
-                    if (_onMacrosChangedLocalOnly != null) _onMacrosChangedLocalOnly();
+                    int fwVal = Jdm11Constants.MacroLoopFirmwareValues[idx];
+                    if (m.LoopType != fwVal)
+                    {
+                        m.LoopType = fwVal;
+                        if (_onMacrosChangedLocalOnly != null) _onMacrosChangedLocalOnly();
+                    }
                 }
             };
 
@@ -143,12 +178,27 @@ namespace Jdm11Control.UI
             right.Controls.Add(_lstSteps);
             _lstSteps.BringToFront();
 
-            FlowLayoutPanel stepBtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, BackColor = Theme.Card, Padding = new Padding(0, 8, 0, 0) };
-            _btnAddKey = Theme.CreateButton("", false); _btnAddKey.Width = 128; _btnAddKey.Click += delegate { AddManualKey(); };
-            _btnAddMouse = Theme.CreateButton("", false); _btnAddMouse.Width = 128; _btnAddMouse.Click += delegate { AddManualMouse(); };
-            _btnAddDelay = Theme.CreateButton("", false); _btnAddDelay.Width = 136; _btnAddDelay.Click += delegate { AddManualDelay(); };
-            _btnDelStep = Theme.CreateButton("", false); _btnDelStep.Width = 98; _btnDelStep.Click += delegate { DeleteSelectedStep(); };
-            stepBtns.Controls.AddRange(new Control[] { _btnAddKey, _btnAddMouse, _btnAddDelay, _btnDelStep });
+            TableLayoutPanel stepBtns = new TableLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 46,
+                ColumnCount = 4,
+                RowCount = 1,
+                BackColor = Theme.Card,
+                Padding = new Padding(0, 8, 0, 0)
+            };
+            for (int c = 0; c < 4; c++) stepBtns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            stepBtns.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            _stepBtnsPanel = stepBtns;
+
+            _btnAddKey = Theme.CreateButton("", false); _btnAddKey.Dock = DockStyle.Fill; _btnAddKey.Margin = new Padding(0, 0, 4, 0); _btnAddKey.Click += delegate { AddManualKey(); };
+            _btnAddMouse = Theme.CreateButton("", false); _btnAddMouse.Dock = DockStyle.Fill; _btnAddMouse.Margin = new Padding(0, 0, 4, 0); _btnAddMouse.Click += delegate { AddManualMouse(); };
+            _btnAddDelay = Theme.CreateButton("", false); _btnAddDelay.Dock = DockStyle.Fill; _btnAddDelay.Margin = new Padding(0, 0, 4, 0); _btnAddDelay.Click += delegate { AddManualDelay(); };
+            _btnDelStep = Theme.CreateButton("", false); _btnDelStep.Dock = DockStyle.Fill; _btnDelStep.Margin = new Padding(0); _btnDelStep.Click += delegate { DeleteSelectedStep(); };
+            stepBtns.Controls.Add(_btnAddKey, 0, 0);
+            stepBtns.Controls.Add(_btnAddMouse, 1, 0);
+            stepBtns.Controls.Add(_btnAddDelay, 2, 0);
+            stepBtns.Controls.Add(_btnDelStep, 3, 0);
             right.Controls.Add(stepBtns);
 
             RefreshLocalization();
@@ -190,8 +240,9 @@ namespace Jdm11Control.UI
             MacroDefinition m = SelectedMacro;
             if (m != null)
             {
-                if (m.LoopType >= 0 && m.LoopType < _cmbLoopType.Items.Count)
-                    _cmbLoopType.SelectedIndex = m.LoopType;
+                int uiIdx = Jdm11Constants.FirmwareLoopTypeToUiIndex(m.LoopType);
+                if (uiIdx >= 0 && uiIdx < _cmbLoopType.Items.Count)
+                    _cmbLoopType.SelectedIndex = uiIdx;
                 for (int i = 0; i < m.Actions.Count; i++)
                 {
                     MacroAction a = m.Actions[i];
@@ -215,7 +266,7 @@ namespace Jdm11Control.UI
             }
             string name = PromptText(Localization.T("newMacro"), "Macro " + (_macros.Count + 1));
             if (string.IsNullOrEmpty(name)) return;
-            _macros.Add(new MacroDefinition { Name = name, LoopType = 3, CycleCount = 1 });
+            _macros.Add(new MacroDefinition { Name = name, LoopType = 0, CycleCount = 1 });
             if (_onMacrosChangedLocalOnly != null) _onMacrosChangedLocalOnly();
             RefreshMacroList(_macros.Count - 1);
         }
@@ -236,7 +287,8 @@ namespace Jdm11Control.UI
             int idx = _lstMacros.SelectedIndex;
             if (idx < 0 || idx >= _macros.Count) return;
             _macros.RemoveAt(idx);
-            if (_onMacrosChangedLocalOnly != null) _onMacrosChangedLocalOnly();
+            if (_onMacroDeleted != null) _onMacroDeleted(idx);
+            else if (_onMacrosChangedLocalOnly != null) _onMacrosChangedLocalOnly();
             RefreshMacroList(Math.Max(0, idx - 1));
         }
 

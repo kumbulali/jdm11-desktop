@@ -17,6 +17,46 @@ namespace Jdm11Control.Protocol
             "#0000FF", "#00FF00", "#FF0000", "#FFFF00", "#800080", "#FFFFFF"
         };
 
+        // UI index -> firmware macro type (2=while held, 3=other key, 4=same key, 0=once/cyclic)
+        public static readonly int[] MacroLoopFirmwareValues = new int[] { 2, 3, 4, 0 };
+
+        public static int FirmwareLoopTypeToUiIndex(int firmwareLoopType)
+        {
+            for (int i = 0; i < MacroLoopFirmwareValues.Length; i++)
+            {
+                if (MacroLoopFirmwareValues[i] == firmwareLoopType) return i;
+            }
+            return 3; // default: onceMacro (0)
+        }
+
+        public static void ReindexBindingsOnMacroDelete(IList<MouseKeyMapping> keys, int deletedIndex, IList<MacroDefinition> remainingMacros)
+        {
+            if (keys == null) return;
+            MouseKeyMapping[] defaults = CreateDefaultMouseKeys();
+            for (int i = 0; i < keys.Count; i++)
+            {
+                MouseKeyMapping k = keys[i];
+                if (k == null || k.Type != 112) continue;
+                if (k.Code1 == deletedIndex)
+                {
+                    if (i < defaults.Length)
+                    {
+                        k.Type = defaults[i].Type;
+                        k.Code1 = defaults[i].Code1;
+                        k.Code2 = defaults[i].Code2;
+                        k.Code3 = defaults[i].Code3;
+                        k.KeyName = defaults[i].KeyName;
+                    }
+                }
+                else if (k.Code1 > deletedIndex)
+                {
+                    k.Code1 = (byte)(k.Code1 - 1);
+                    if (remainingMacros != null && k.Code1 < remainingMacros.Count)
+                        k.KeyName = remainingMacros[k.Code1].Name;
+                }
+            }
+        }
+
         // Exact 10-slot default key table from 217.js setMouseKeys / resetAllMouseKeys (offsets 9..48)
         public static readonly byte[] Default10SlotRawKeys = new byte[]
         {

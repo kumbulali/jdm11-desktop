@@ -141,25 +141,25 @@ namespace Jdm11Control.Hid
         [return: MarshalAs(UnmanagedType.U1)]
         public static extern bool ReadFile(
             SafeFileHandle hFile,
-            byte[] lpBuffer,
+            IntPtr lpBuffer,
             int nNumberOfBytesToRead,
             out int lpNumberOfBytesRead,
-            ref OVERLAPPED lpOverlapped);
+            IntPtr lpOverlapped);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.U1)]
         public static extern bool WriteFile(
             SafeFileHandle hFile,
-            byte[] lpBuffer,
+            IntPtr lpBuffer,
             int nNumberOfBytesToWrite,
             out int lpNumberOfBytesWritten,
-            ref OVERLAPPED lpOverlapped);
+            IntPtr lpOverlapped);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.U1)]
         public static extern bool GetOverlappedResult(
             SafeFileHandle hFile,
-            ref OVERLAPPED lpOverlapped,
+            IntPtr lpOverlapped,
             out int lpNumberOfBytesTransferred,
             [MarshalAs(UnmanagedType.U1)] bool bWait);
 

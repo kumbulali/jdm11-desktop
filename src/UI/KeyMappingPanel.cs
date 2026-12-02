@@ -282,6 +282,7 @@ namespace Jdm11Control.UI
                 _lstMacros.Items.Add(string.Format("{0}. {1}", i + 1, _macros[i].Name));
             if (_lstMacros.Items.Count > 0) _lstMacros.SelectedIndex = 0;
             _lblNoMacros.Visible = _macros.Count == 0;
+            RefreshSlotButtons();
         }
 
         private void SelectSlot(int idx)

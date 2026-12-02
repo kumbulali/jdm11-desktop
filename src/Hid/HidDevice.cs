@@ -38,12 +38,13 @@ namespace Jdm11Control.Hid
         private volatile bool _running;
         private readonly BlockingCollection<byte[]> _replyQueue = new BlockingCollection<byte[]>(64);
         private readonly object _writeLock = new object();
-        private bool _disposed;
+        private volatile bool _disposed;
 
+        public string DevicePath { get { return _info.DevicePath; } }
         public int VendorId { get { return _info.VendorId; } }
         public int ProductId { get { return _info.ProductId; } }
         public string ProductName { get { return _info.ProductName ?? "JDM11"; } }
-        public bool IsConnected { get { return _running && _handle != null && !_handle.IsInvalid && !_handle.IsClosed; } }
+        public bool IsConnected { get { return !_disposed && _running && _handle != null && !_handle.IsInvalid && !_handle.IsClosed; } }
 
         public event Action<byte[]> InputReportReceived;
 
@@ -70,6 +71,31 @@ namespace Jdm11Control.Hid
                 return true;
 
             return false;
+        }
+
+        public static bool IsCommandReplyReport(byte[] payload)
+        {
+            if (payload == null || payload.Length < 2) return false;
+            if (payload[0] == 0xAA && (payload[1] == 0xFA || payload[1] == 0x30 || payload[1] == 0xED))
+                return false;
+            return true;
+        }
+
+        public static void AllocateUnmanagedOverlapped(int bufferLength, IntPtr eventHandle, out IntPtr ovPtr, out IntPtr bufPtr)
+        {
+            int ovSize = Marshal.SizeOf(typeof(NativeMethods.OVERLAPPED));
+            ovPtr = Marshal.AllocHGlobal(ovSize);
+            bufPtr = Marshal.AllocHGlobal(bufferLength);
+            for (int i = 0; i < ovSize; i++) Marshal.WriteByte(ovPtr, i, 0);
+            for (int i = 0; i < bufferLength; i++) Marshal.WriteByte(bufPtr, i, 0);
+            IntPtr hEvtOffset = Marshal.OffsetOf(typeof(NativeMethods.OVERLAPPED), "hEvent");
+            Marshal.WriteIntPtr(ovPtr, hEvtOffset.ToInt32(), eventHandle);
+        }
+
+        public static void FreeUnmanagedOverlapped(IntPtr ovPtr, IntPtr bufPtr)
+        {
+            if (bufPtr != IntPtr.Zero) Marshal.FreeHGlobal(bufPtr);
+            if (ovPtr != IntPtr.Zero) Marshal.FreeHGlobal(ovPtr);
         }
 
         public static List<HidDeviceInfo> EnumerateMatchingDevices()
@@ -221,109 +247,150 @@ namespace Jdm11Control.Hid
             }
 
             int outLen = _info.OutputReportByteLength > 0 ? _info.OutputReportByteLength : 65;
-            byte[] buf = new byte[outLen];
-            if (report65 != null)
-            {
-                Buffer.BlockCopy(report65, 0, buf, 0, Math.Min(outLen, report65.Length));
-            }
 
             lock (_writeLock)
             {
+                if (!IsConnected)
+                {
+                    error = "Device not connected";
+                    return false;
+                }
+
                 byte[] stale;
-                while (_replyQueue.TryTake(out stale)) { }
+                while (!_disposed && _replyQueue.TryTake(out stale)) { }
 
                 using (ManualResetEvent evt = new ManualResetEvent(false))
                 {
-                    NativeMethods.OVERLAPPED ov = new NativeMethods.OVERLAPPED();
-                    ov.hEvent = evt.SafeWaitHandle.DangerousGetHandle();
-                    int written = 0;
-                    bool ok = NativeMethods.WriteFile(_handle, buf, outLen, out written, ref ov);
-                    if (!ok)
+                    IntPtr ovPtr, bufPtr;
+                    AllocateUnmanagedOverlapped(outLen, evt.SafeWaitHandle.DangerousGetHandle(), out ovPtr, out bufPtr);
+                    try
                     {
-                        int err = Marshal.GetLastWin32Error();
-                        if (err != NativeMethods.ERROR_IO_PENDING)
+                        if (report65 != null)
                         {
-                            error = "WriteFile failed (Win32 error " + err + ")";
-                            return false;
+                            Marshal.Copy(report65, 0, bufPtr, Math.Min(outLen, report65.Length));
                         }
-                        if (!evt.WaitOne(1000))
+
+                        int written = 0;
+                        bool ok = NativeMethods.WriteFile(_handle, bufPtr, outLen, out written, ovPtr);
+                        if (!ok)
                         {
-                            NativeMethods.CancelIoEx(_handle, IntPtr.Zero);
-                            error = "WriteFile timed out";
-                            return false;
+                            int err = Marshal.GetLastWin32Error();
+                            if (err != NativeMethods.ERROR_IO_PENDING)
+                            {
+                                error = "WriteFile failed (Win32 error " + err + ")";
+                                return false;
+                            }
+                            if (!evt.WaitOne(1000))
+                            {
+                                NativeMethods.CancelIoEx(_handle, ovPtr);
+                                int cancelledBytes;
+                                NativeMethods.GetOverlappedResult(_handle, ovPtr, out cancelledBytes, true);
+                                error = "WriteFile timed out";
+                                return false;
+                            }
+                            if (!NativeMethods.GetOverlappedResult(_handle, ovPtr, out written, false))
+                            {
+                                error = "GetOverlappedResult failed (Win32 error " + Marshal.GetLastWin32Error() + ")";
+                                return false;
+                            }
                         }
-                        if (!NativeMethods.GetOverlappedResult(_handle, ref ov, out written, false))
-                        {
-                            error = "GetOverlappedResult failed (Win32 error " + Marshal.GetLastWin32Error() + ")";
-                            return false;
-                        }
+                        return true;
                     }
-                    return true;
+                    finally
+                    {
+                        FreeUnmanagedOverlapped(ovPtr, bufPtr);
+                    }
                 }
             }
         }
 
         public byte[] ReadNextInputReport(int timeoutMs)
         {
-            byte[] report;
-            if (_replyQueue.TryTake(out report, timeoutMs))
-                return report;
+            if (_disposed) return new byte[0];
+            try
+            {
+                byte[] report;
+                if (_replyQueue.TryTake(out report, timeoutMs))
+                    return report;
+            }
+            catch (ObjectDisposedException) { }
             return new byte[0];
         }
 
         private void ReadLoop()
         {
             int inLen = _info.InputReportByteLength > 0 ? _info.InputReportByteLength : 65;
-            byte[] buf = new byte[inLen];
+            byte[] managedCopy = new byte[inLen];
 
             using (ManualResetEvent evt = new ManualResetEvent(false))
             {
-                while (_running && _handle != null && !_handle.IsInvalid && !_handle.IsClosed)
+                IntPtr ovPtr, bufPtr;
+                AllocateUnmanagedOverlapped(inLen, evt.SafeWaitHandle.DangerousGetHandle(), out ovPtr, out bufPtr);
+                try
                 {
-                    evt.Reset();
-                    NativeMethods.OVERLAPPED ov = new NativeMethods.OVERLAPPED();
-                    ov.hEvent = evt.SafeWaitHandle.DangerousGetHandle();
+                    IntPtr hEvtOffset = Marshal.OffsetOf(typeof(NativeMethods.OVERLAPPED), "hEvent");
+                    int ovSize = Marshal.SizeOf(typeof(NativeMethods.OVERLAPPED));
 
-                    int bytesRead = 0;
-                    bool ok = NativeMethods.ReadFile(_handle, buf, inLen, out bytesRead, ref ov);
-                    if (!ok)
+                    while (_running && _handle != null && !_handle.IsInvalid && !_handle.IsClosed)
                     {
-                        int err = Marshal.GetLastWin32Error();
-                        if (err != NativeMethods.ERROR_IO_PENDING)
-                        {
-                            _running = false;
-                            break;
-                        }
-                        evt.WaitOne();
-                        if (!_running) break;
-                        if (!NativeMethods.GetOverlappedResult(_handle, ref ov, out bytesRead, false))
-                        {
-                            _running = false;
-                            break;
-                        }
-                    }
+                        evt.Reset();
+                        for (int i = 0; i < ovSize; i++) Marshal.WriteByte(ovPtr, i, 0);
+                        Marshal.WriteIntPtr(ovPtr, hEvtOffset.ToInt32(), evt.SafeWaitHandle.DangerousGetHandle());
 
-                    if (bytesRead > 1)
-                    {
-                        // Strip leading Report ID byte [0] so payload matches WebHID e.data.buffer (64 bytes)
-                        int payloadLen = bytesRead - 1;
-                        byte[] payload = new byte[payloadLen];
-                        Buffer.BlockCopy(buf, 1, payload, 0, payloadLen);
-
-                        Action<byte[]> handler = InputReportReceived;
-                        if (handler != null) handler(payload);
-
-                        bool isHardwareEvent = payloadLen >= 2 && payload[0] == 0xAA && payload[1] == 0xFA;
-                        if (!isHardwareEvent)
+                        int bytesRead = 0;
+                        bool ok = NativeMethods.ReadFile(_handle, bufPtr, inLen, out bytesRead, ovPtr);
+                        if (!ok)
                         {
-                            if (_replyQueue.Count >= 60)
+                            int err = Marshal.GetLastWin32Error();
+                            if (err != NativeMethods.ERROR_IO_PENDING)
                             {
-                                byte[] dropped;
-                                _replyQueue.TryTake(out dropped);
+                                _running = false;
+                                break;
                             }
-                            _replyQueue.Add(payload);
+                            evt.WaitOne();
+                            if (!_running)
+                            {
+                                int dummy;
+                                NativeMethods.CancelIoEx(_handle, ovPtr);
+                                NativeMethods.GetOverlappedResult(_handle, ovPtr, out dummy, true);
+                                break;
+                            }
+                            if (!NativeMethods.GetOverlappedResult(_handle, ovPtr, out bytesRead, false))
+                            {
+                                _running = false;
+                                break;
+                            }
+                        }
+
+                        if (bytesRead > 1)
+                        {
+                            Marshal.Copy(bufPtr, managedCopy, 0, bytesRead);
+                            int payloadLen = bytesRead - 1;
+                            byte[] payload = new byte[payloadLen];
+                            Buffer.BlockCopy(managedCopy, 1, payload, 0, payloadLen);
+
+                            Action<byte[]> handler = InputReportReceived;
+                            if (handler != null) handler(payload);
+
+                            if (!_disposed && IsCommandReplyReport(payload))
+                            {
+                                try
+                                {
+                                    if (_replyQueue.Count >= 60)
+                                    {
+                                        byte[] dropped;
+                                        _replyQueue.TryTake(out dropped);
+                                    }
+                                    _replyQueue.Add(payload);
+                                }
+                                catch (ObjectDisposedException) { break; }
+                            }
                         }
                     }
+                }
+                finally
+                {
+                    FreeUnmanagedOverlapped(ovPtr, bufPtr);
                 }
             }
         }
@@ -338,17 +405,27 @@ namespace Jdm11Control.Hid
                 if (_handle != null && !_handle.IsInvalid && !_handle.IsClosed)
                 {
                     NativeMethods.CancelIoEx(_handle, IntPtr.Zero);
-                    _handle.Close();
                 }
             }
             catch { }
             try
             {
                 if (_readThread != null && _readThread.IsAlive)
-                    _readThread.Join(300);
+                    _readThread.Join(1000);
             }
             catch { }
-            _replyQueue.Dispose();
+            try
+            {
+                if (_handle != null && !_handle.IsInvalid && !_handle.IsClosed)
+                {
+                    _handle.Close();
+                }
+            }
+            catch { }
+            if (_readThread == null || !_readThread.IsAlive)
+            {
+                _replyQueue.Dispose();
+            }
         }
     }
 }
