@@ -1,9 +1,58 @@
 using System;
 using System.Collections.Generic;
+using Jdm11Control.Hid;
 using Jdm11Control.Protocol;
 
 namespace Jdm11Control.Tests
 {
+    public class MockHidTransport : IHidTransport
+    {
+        public int VendorId { get; set; }
+        public int ProductId { get; set; }
+        public string ProductName { get; set; }
+        public bool IsConnected { get; set; }
+
+        public List<byte[]> SentReports = new List<byte[]>();
+        public Queue<byte[]> ReplyQueue = new Queue<byte[]>();
+        public Func<byte[], bool> WriteInterceptor;
+
+        public event Action<byte[]> InputReportReceived;
+
+        public MockHidTransport(int vid = Jdm11Constants.VendorIdWired)
+        {
+            VendorId = vid;
+            ProductId = Jdm11Constants.ProductIdJdm11;
+            ProductName = "JDM11";
+            IsConnected = true;
+        }
+
+        public bool WriteReport(byte[] report65, out string error)
+        {
+            byte[] copy = new byte[report65.Length];
+            Buffer.BlockCopy(report65, 0, copy, 0, report65.Length);
+            SentReports.Add(copy);
+            if (WriteInterceptor != null && !WriteInterceptor(copy))
+            {
+                error = "Simulated WriteFile rejection";
+                return false;
+            }
+            error = null;
+            return true;
+        }
+
+        public byte[] ReadNextInputReport(int timeoutMs)
+        {
+            if (ReplyQueue.Count > 0) return ReplyQueue.Dequeue();
+            return new byte[0];
+        }
+
+        public void SimulateUnsolicited(byte[] report64)
+        {
+            Action<byte[]> handler = InputReportReceived;
+            if (handler != null) handler(report64);
+        }
+    }
+
     public static class ProtocolTests
     {
         private static int _passed = 0;
@@ -73,10 +122,192 @@ namespace Jdm11Control.Tests
             AssertEqual((byte)224, Jdm11Constants.JsCodeToHidUsage["ControlLeft"], "ControlLeft HID usage");
         }
 
+        private static void Test_GetAndSetMouseConfigPreservesUntouchedFields()
+        {
+            MockHidTransport hid = new MockHidTransport(Jdm11Constants.VendorIdDongle);
+            byte[] resp = new byte[64];
+            resp[9] = 2;    // light_mode
+            resp[10] = 4;   // report_rate = 3 (1000Hz)
+            resp[11] = 6;   // dpi_count
+            resp[12] = 2;   // dpi_index = 1
+            resp[13] = 0xB0; resp[14] = 0x04; // dpi1 = 1200
+            resp[15] = 0x40; resp[16] = 0x06; // dpi2 = 1600
+            resp[48] = 1;   // scroll_flag
+            resp[49] = 2;   // lod_value
+            resp[50] = 16;  // sensor_flag
+            resp[51] = 4;   // key_respond
+            resp[52] = 15;  // sleep_light
+            resp[53] = 1;   // highspeed_mode
+            resp[54] = 0x11; // wakeup=1, move_light=1
+            hid.ReplyQueue.Enqueue(resp);
+
+            Jdm11Client client = new Jdm11Client(hid);
+            MouseConfig cfg = client.GetMouseConfigInfo();
+            AssertEqual(2, cfg.LightMode, "LightMode");
+            AssertEqual(3, cfg.ReportRate, "ReportRate");
+            AssertEqual(1, cfg.DpiIndex, "DpiIndex");
+            AssertEqual(1200, cfg.DpiValues[0], "DpiValues[0]");
+            AssertEqual(2, cfg.LodValue, "LodValue");
+            AssertEqual(16, cfg.SensorFlag, "SensorFlag");
+            AssertEqual(4, cfg.KeyRespond, "KeyRespond");
+            AssertEqual(15, cfg.SleepLight, "SleepLight");
+            AssertEqual(1, cfg.HighspeedMode, "HighspeedMode");
+            AssertEqual(1, cfg.WakeupFlag, "WakeupFlag");
+            AssertEqual(1, cfg.MoveLightFlag, "MoveLightFlag");
+
+            cfg.ReportRate = 2; // 500 Hz
+            client.SetMouseConfigData(cfg);
+            byte[] sent = hid.SentReports[1];
+            AssertEqual((byte)0x55, sent[1], "SetConfig cmd[1]");
+            AssertEqual((byte)0x0F, sent[2], "SetConfig cmd[2]");
+            AssertEqual((byte)0xAE, sent[3], "SetConfig cmd[3]");
+            AssertEqual((byte)3, sent[11], "report_rate + 1");
+            AssertEqual((byte)0xB0, sent[14], "dpi1 lo");
+            AssertEqual((byte)0x04, sent[15], "dpi1 hi");
+            AssertEqual((byte)1, sent[49], "scroll_flag");
+            AssertEqual((byte)2, sent[50], "lod_value preserved");
+            AssertEqual((byte)16, sent[51], "sensor_flag preserved");
+            AssertEqual((byte)4, sent[52], "key_respond preserved");
+            AssertEqual((byte)15, sent[53], "sleep_light preserved");
+            AssertEqual((byte)1, sent[54], "highspeed_mode preserved");
+            AssertEqual((byte)0x11, sent[55], "wakeup|move_light preserved");
+        }
+
+        private static void Test_InvalidConfigResponseFallsBackToDefault()
+        {
+            MockHidTransport hid = new MockHidTransport();
+            byte[] zeros = new byte[64];
+            byte[] ffs = new byte[64];
+            ffs[13] = 255; ffs[14] = 255; ffs[15] = 255;
+            hid.ReplyQueue.Enqueue(zeros);
+            hid.ReplyQueue.Enqueue(ffs);
+
+            Jdm11Client client = new Jdm11Client(hid);
+            MouseConfig c1 = client.GetMouseConfigInfo();
+            MouseConfig c2 = client.GetMouseConfigInfo();
+            AssertEqual(800, c1.DpiValues[0], "Zeros fallback dpi1");
+            AssertEqual(12000, c2.DpiValues[5], "0xFF fallback dpi6");
+        }
+
+        private static void Test_SetMouseKeysAndResetAllMouseKeys()
+        {
+            MockHidTransport hid = new MockHidTransport();
+            Jdm11Client client = new Jdm11Client(hid);
+            MouseKeyMapping[] keys = Jdm11Constants.CreateDefaultMouseKeys();
+            keys[3] = new MouseKeyMapping { Index = 3, Type = 16, Code1 = 1, Code2 = 6, Code3 = 0 }; // Ctrl+C on Back
+
+            client.SetMouseKeys(keys);
+            byte[] sent = hid.SentReports[0];
+            AssertBytesEqual(new byte[] { 0, 85, 9, 165, 34, 44, 0, 0, 0 }, sent, 0, 9, "SetMouseKeys header");
+            AssertBytesEqual(new byte[] { 16, 1, 6, 0 }, sent, 9 + 12, 4, "Slot 3 Ctrl+C");
+            AssertBytesEqual(new byte[] { 33, 56, 1, 0 }, sent, 9 + 24, 4, "Slot 6 ScrollUp preserved");
+
+            client.ResetAllMouseKeys();
+            byte[] resetSent = hid.SentReports[1];
+            AssertBytesEqual(Jdm11Constants.Default10SlotRawKeys, resetSent, 9, 40, "ResetAllMouseKeys 10-slot table");
+        }
+
+        private static void Test_SetMacroChunkingAndChecksum()
+        {
+            MockHidTransport hid = new MockHidTransport();
+            Jdm11Client client = new Jdm11Client(hid);
+            MacroDefinition m = new MacroDefinition { Name = "TestA", LoopType = 3, CycleCount = 1 };
+            m.Actions.Add(new MacroAction { Type = 1, WebCode = "KeyA", Action = "keydown" });
+            m.Actions.Add(new MacroAction { Type = 2, Action = "time", DelayMs = 100 });
+            m.Actions.Add(new MacroAction { Type = 1, WebCode = "KeyA", Action = "keyup" });
+
+            MacroDefinition empty = new MacroDefinition { Name = "Empty", LoopType = 0, CycleCount = 1 };
+            client.SetMacro(new List<MacroDefinition> { m, empty });
+            AssertEqual(3, hid.SentReports.Count, "2 chunks + 1 commit");
+
+            byte[] chunk0 = hid.SentReports[0];
+            AssertEqual((byte)0x55, chunk0[1], "Macro chunk0 cmd");
+            AssertEqual((byte)0x0D, chunk0[2], "Macro chunk0 subcmd");
+            AssertEqual((byte)56, chunk0[5], "Chunk0 len");
+            AssertEqual((byte)0, chunk0[6], "Chunk0 offLo");
+            AssertEqual((byte)0, chunk0[7], "Chunk0 offHi");
+            AssertEqual((byte)68, chunk0[9], "Slot 0 ptr lo = 68");
+            AssertEqual((byte)0, chunk0[10], "Slot 0 ptr hi = 0");
+            AssertEqual((byte)64, chunk0[11], "Slot 1 empty macro ptr = 64");
+            AssertEqual((byte)0, chunk0[13], "Slot 2 unused ptr = 0");
+
+            int sum = 0;
+            for (int i = 5; i < 5 + 4 + 56; i++) sum += chunk0[i];
+            AssertEqual((byte)(sum & 0xFF), chunk0[4], "Chunk0 checksum");
+
+            byte[] chunk1 = hid.SentReports[1];
+            AssertEqual((byte)20, chunk1[5], "Chunk1 len = (64+4+8)-56 = 20");
+            AssertEqual((byte)56, chunk1[6], "Chunk1 offLo = 56");
+            // Actions start at index 68 total => byte index 12 of chunk1 payload => chunk1[9 + 12] = chunk1[21]
+            // Action 0: delay=100 (0x64, 0x00), flags = 2 | (1<<6) | (0<<7) = 0x42, code=4
+            AssertBytesEqual(new byte[] { 100, 0, 0x42, 4 }, chunk1, 9 + 12, 4, "Action 0 KeyA down + 100ms");
+            // Action 1: delay=2 (default), flags = 2 | (0<<6) | (1<<7) = 0x82, code=4
+            AssertBytesEqual(new byte[] { 2, 0, 0x82, 4 }, chunk1, 9 + 16, 4, "Action 1 KeyA up (last)");
+
+            byte[] commit = hid.SentReports[2];
+            AssertBytesEqual(new byte[] { 0, 85, 16, 165, 34, 0, 0, 0, 5 }, commit, 0, 9, "Macro commit packet");
+        }
+
+        private static void Test_ResetMacroDataFailureDoesNotAbortFactoryReset()
+        {
+            MockHidTransport hid = new MockHidTransport();
+            hid.WriteInterceptor = delegate(byte[] pkt)
+            {
+                return pkt[0] != 6; // simulate Report ID 0x06 rejected
+            };
+            Jdm11Client client = new Jdm11Client(hid);
+            client.RestoreFactorySettings();
+
+            AssertEqual(3, hid.SentReports.Count, "ResetKeys + SetConfig + ResetMacro all attempted");
+            AssertEqual((byte)9, hid.SentReports[0][2], "ResetKeys sent");
+            AssertEqual((byte)15, hid.SentReports[1][2], "SetConfig sent");
+            AssertEqual((byte)6, hid.SentReports[2][0], "ResetMacro ReportID 6 attempted");
+        }
+
+        private static void Test_SleepingMouseTimeoutReturnsCleanly()
+        {
+            MockHidTransport hid = new MockHidTransport(Jdm11Constants.VendorIdDongle);
+            Jdm11Client client = new Jdm11Client(hid);
+            int status = client.GetConnectStatus();
+            string info = client.GetMouseInfo();
+            AssertEqual(0, status, "Timeout connect status = 0");
+            AssertEqual("", info, "Timeout mouse info = empty");
+        }
+
+        private static void Test_UnsolicitedInputReportsRaiseEvents()
+        {
+            MockHidTransport hid = new MockHidTransport(Jdm11Constants.VendorIdDongle);
+            Jdm11Client client = new Jdm11Client(hid);
+            int gotDpi = -1, gotRate = -1, gotBat = -1, gotCharge = -1, gotStatus = -1;
+            client.LiveDpiOrRateChanged += delegate(int d, int r) { gotDpi = d; gotRate = r; };
+            client.BatteryUpdated += delegate(int b, int c) { gotBat = b; gotCharge = c; };
+            client.MouseStatusChanged += delegate(int s) { gotStatus = s; };
+
+            byte[] p1 = new byte[64]; p1[0] = 0xAA; p1[1] = 0xFA; p1[8] = 0x10; p1[9] = 3; p1[10] = 4;
+            hid.SimulateUnsolicited(p1);
+            byte[] p2 = new byte[64]; p2[0] = 0xAA; p2[1] = 0x30; p2[8] = 85; p2[9] = 1;
+            hid.SimulateUnsolicited(p2);
+            byte[] p3 = new byte[64]; p3[0] = 0xAA; p3[1] = 0xED; p3[8] = 1;
+            hid.SimulateUnsolicited(p3);
+
+            AssertEqual(2, gotDpi, "DPI index o[9]-1");
+            AssertEqual(3, gotRate, "ReportRate o[10]-1");
+            AssertEqual(85, gotBat, "Battery 85%");
+            AssertEqual(1, gotCharge, "ChargeFlag 1");
+            AssertEqual(1, gotStatus, "MouseStatus 1");
+        }
+
         public static int Main(string[] args)
         {
             RunTest("Test_DefaultConfigMatchesSpec", Test_DefaultConfigMatchesSpec);
             RunTest("Test_DefaultKeysAndKeycodeLookup", Test_DefaultKeysAndKeycodeLookup);
+            RunTest("Test_GetAndSetMouseConfigPreservesUntouchedFields", Test_GetAndSetMouseConfigPreservesUntouchedFields);
+            RunTest("Test_InvalidConfigResponseFallsBackToDefault", Test_InvalidConfigResponseFallsBackToDefault);
+            RunTest("Test_SetMouseKeysAndResetAllMouseKeys", Test_SetMouseKeysAndResetAllMouseKeys);
+            RunTest("Test_SetMacroChunkingAndChecksum", Test_SetMacroChunkingAndChecksum);
+            RunTest("Test_ResetMacroDataFailureDoesNotAbortFactoryReset", Test_ResetMacroDataFailureDoesNotAbortFactoryReset);
+            RunTest("Test_SleepingMouseTimeoutReturnsCleanly", Test_SleepingMouseTimeoutReturnsCleanly);
+            RunTest("Test_UnsolicitedInputReportsRaiseEvents", Test_UnsolicitedInputReportsRaiseEvents);
 
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
