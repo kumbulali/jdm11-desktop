@@ -297,6 +297,18 @@ namespace Jdm11Control.Tests
             AssertEqual(1, gotStatus, "MouseStatus 1");
         }
 
+        private static void Test_MatchesJdm11Filter()
+        {
+            AssertTrue(HidDevice.MatchesJdm11Filter(Jdm11Constants.VendorIdWired, Jdm11Constants.ProductIdJdm11, 0xFF01, 0x0010), "Wired JDM11");
+            AssertTrue(HidDevice.MatchesJdm11Filter(Jdm11Constants.VendorIdDongle, Jdm11Constants.ProductIdJdm11, 0xFF01, 0x0010), "2.4G Dongle JDM11");
+            AssertTrue(HidDevice.MatchesJdm11Filter(Jdm11Constants.VendorIdFallback, Jdm11Constants.ProductIdJdm11, 0xFF01, 0x0010), "Fallback VID");
+            AssertTrue(!HidDevice.MatchesJdm11Filter(Jdm11Constants.VendorIdWired, Jdm11Constants.ProductIdJdm11, 0x0001, 0x0002), "Reject standard mouse collection");
+            AssertTrue(!HidDevice.MatchesJdm11Filter(Jdm11Constants.VendorIdWired, Jdm11Constants.ProductIdJdm11, 0xFF01, 0x0001), "Reject wrong usage");
+            AssertTrue(!HidDevice.MatchesJdm11Filter(0x046D, 0xC52B, 0xFF01, 0x0010), "Reject unrelated vendor");
+            List<HidDeviceInfo> found = HidDevice.EnumerateMatchingDevices();
+            AssertTrue(found != null, "EnumerateMatchingDevices non-null");
+        }
+
         public static int Main(string[] args)
         {
             RunTest("Test_DefaultConfigMatchesSpec", Test_DefaultConfigMatchesSpec);
@@ -308,6 +320,7 @@ namespace Jdm11Control.Tests
             RunTest("Test_ResetMacroDataFailureDoesNotAbortFactoryReset", Test_ResetMacroDataFailureDoesNotAbortFactoryReset);
             RunTest("Test_SleepingMouseTimeoutReturnsCleanly", Test_SleepingMouseTimeoutReturnsCleanly);
             RunTest("Test_UnsolicitedInputReportsRaiseEvents", Test_UnsolicitedInputReportsRaiseEvents);
+            RunTest("Test_MatchesJdm11Filter", Test_MatchesJdm11Filter);
 
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
