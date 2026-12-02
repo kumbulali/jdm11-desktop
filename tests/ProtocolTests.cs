@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Jdm11Control.Hid;
 using Jdm11Control.Protocol;
+using Jdm11Control.Storage;
 
 namespace Jdm11Control.Tests
 {
@@ -309,6 +311,81 @@ namespace Jdm11Control.Tests
             AssertTrue(found != null, "EnumerateMatchingDevices non-null");
         }
 
+        private static void Test_ProfileStoreRoundTripAndFallback()
+        {
+            string tmpDir = Path.Combine(Path.GetTempPath(), "jdm11_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                string primary = Path.Combine(tmpDir, "jdm11_data.json");
+                string fallback = Path.Combine(tmpDir, "fallback", "jdm11_data.json");
+                ProfileStore store = new ProfileStore(primary, fallback);
+
+                AppDataState state = store.Load();
+                AssertEqual("tr_TR", state.Language, "Default language tr_TR");
+                AssertTrue(state.Profiles.Count >= 1, "Default profile created");
+
+                state.Profiles[0].Config.DpiValues[0] = 1550;
+                MacroDefinition m = new MacroDefinition { Name = "Burst", LoopType = 3, CycleCount = 2 };
+                m.Actions.Add(new MacroAction { Type = 1, WebCode = "KeyF", Action = "keydown", DelayMs = 15 });
+                state.Macros.Add(m);
+                store.Save(state);
+                AssertEqual(primary, store.ActiveFilePath, "Saved to primary path");
+
+                AppDataState reloaded = new ProfileStore(primary, fallback).Load();
+                AssertEqual(1550, reloaded.Profiles[0].Config.DpiValues[0], "Reloaded DPI");
+                AssertEqual(1, reloaded.Macros.Count, "Reloaded macro count");
+                AssertEqual("Burst", reloaded.Macros[0].Name, "Reloaded macro name");
+
+                // Simulate unwritable primary path (invalid filename char on Windows or non-existent drive)
+                string badPrimary = "Z:\\nonexistent_drive_jdm11_test\\locked\\jdm11_data.json";
+                ProfileStore fbStore = new ProfileStore(badPrimary, fallback);
+                fbStore.Save(state);
+                AssertEqual(fallback, fbStore.ActiveFilePath, "Fell back to fallbackPath");
+                AssertTrue(File.Exists(fallback), "Fallback file written");
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDir, true); } catch { }
+            }
+        }
+
+        private static void Test_ProfileExportImportRoundTrip()
+        {
+            string tmpFile = Path.Combine(Path.GetTempPath(), "jdm11_prof_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                ProfileStore store = new ProfileStore(tmpFile, tmpFile);
+                MouseProfile p = new MouseProfile { Name = "FPS_Pro", Active = true };
+                p.MouseKeys = new List<MouseKeyMapping>(Jdm11Constants.CreateDefaultMouseKeys());
+                p.MouseKeys[4].Type = 16; p.MouseKeys[4].Code1 = 1; p.MouseKeys[4].Code2 = 6;
+                p.Config = Jdm11Constants.CreateDefaultConfig();
+                p.Config.DpiValues[2] = 4000;
+                p.DpiColors[2] = "#123456";
+
+                store.ExportProfile(p, tmpFile);
+                MouseProfile imported = store.ImportProfile(tmpFile);
+                AssertEqual("FPS_Pro", imported.Name, "Imported profile name");
+                AssertEqual(4000, imported.Config.DpiValues[2], "Imported DPI");
+                AssertEqual("#123456", imported.DpiColors[2], "Imported DPI color");
+                AssertEqual((byte)6, imported.MouseKeys[4].Code2, "Imported key mapping");
+            }
+            finally
+            {
+                try { File.Delete(tmpFile); } catch { }
+            }
+        }
+
+        private static void Test_LocalizationTrAndEn()
+        {
+            Localization.CurrentLang = "tr_TR";
+            AssertEqual("Tuş yeniden atama", Localization.T("keySetting"), "TR keySetting");
+            Localization.CurrentLang = "en_US";
+            AssertEqual("Key remapping", Localization.T("keySetting"), "EN keySetting");
+            AssertEqual("unknownKeyXYZ", Localization.T("unknownKeyXYZ"), "Unknown key fallback");
+            Localization.CurrentLang = "tr_TR";
+        }
+
         public static int Main(string[] args)
         {
             RunTest("Test_DefaultConfigMatchesSpec", Test_DefaultConfigMatchesSpec);
@@ -321,6 +398,9 @@ namespace Jdm11Control.Tests
             RunTest("Test_SleepingMouseTimeoutReturnsCleanly", Test_SleepingMouseTimeoutReturnsCleanly);
             RunTest("Test_UnsolicitedInputReportsRaiseEvents", Test_UnsolicitedInputReportsRaiseEvents);
             RunTest("Test_MatchesJdm11Filter", Test_MatchesJdm11Filter);
+            RunTest("Test_ProfileStoreRoundTripAndFallback", Test_ProfileStoreRoundTripAndFallback);
+            RunTest("Test_ProfileExportImportRoundTrip", Test_ProfileExportImportRoundTrip);
+            RunTest("Test_LocalizationTrAndEn", Test_LocalizationTrAndEn);
 
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
