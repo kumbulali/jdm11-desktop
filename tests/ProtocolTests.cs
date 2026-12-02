@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Windows.Forms;
 using Jdm11Control.Hid;
 using Jdm11Control.Protocol;
 using Jdm11Control.Storage;
+using Jdm11Control.UI;
 
 namespace Jdm11Control.Tests
 {
@@ -386,6 +388,18 @@ namespace Jdm11Control.Tests
             Localization.CurrentLang = "tr_TR";
         }
 
+        private static void Test_MainFormInstantiatesCleanly()
+        {
+            using (MainForm form = new MainForm())
+            {
+                IntPtr hwnd = form.Handle;
+                AssertTrue(hwnd != IntPtr.Zero && form.IsHandleCreated, "MainForm handle created");
+                AssertTrue(form.Text.Contains("JDM11"), "MainForm title set");
+                AssertTrue(Theme.LoadEmbeddedMouseImage() != null, "Embedded mouse.png loaded");
+            }
+        }
+
+        [STAThread]
         public static int Main(string[] args)
         {
             RunTest("Test_DefaultConfigMatchesSpec", Test_DefaultConfigMatchesSpec);
@@ -401,6 +415,7 @@ namespace Jdm11Control.Tests
             RunTest("Test_ProfileStoreRoundTripAndFallback", Test_ProfileStoreRoundTripAndFallback);
             RunTest("Test_ProfileExportImportRoundTrip", Test_ProfileExportImportRoundTrip);
             RunTest("Test_LocalizationTrAndEn", Test_LocalizationTrAndEn);
+            RunTest("Test_MainFormInstantiatesCleanly", Test_MainFormInstantiatesCleanly);
 
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;

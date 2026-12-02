@@ -15,10 +15,11 @@ if (-not (Test-Path $dist)) {
 }
 
 if ($RunTests) {
-    $testSources = @(Get-ChildItem -Path (Join-Path $root "src\Protocol"), (Join-Path $root "src\Hid"), (Join-Path $root "src\Storage") -Filter "*.cs" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $testSources = @(Get-ChildItem -Path (Join-Path $root "src\Protocol"), (Join-Path $root "src\Hid"), (Join-Path $root "src\Storage"), (Join-Path $root "src\UI") -Filter "*.cs" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     $testSources += (Join-Path $root "tests\ProtocolTests.cs")
     $outExe = Join-Path $dist "ProtocolTests.exe"
-    & $csc /nologo /warnaserror /out:$outExe /r:System.Web.Extensions.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll $testSources
+    $mouseRes = Join-Path $root "assets\mouse.png"
+    & $csc /nologo /warnaserror /out:$outExe /r:System.Web.Extensions.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /resource:"$mouseRes,JDM11Control.mouse.png" $testSources
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & $outExe
     exit $LASTEXITCODE

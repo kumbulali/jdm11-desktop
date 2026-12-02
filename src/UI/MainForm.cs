@@ -31,8 +31,12 @@ namespace Jdm11Control.UI
         private Panel _contentHost;
         private KeyMappingPanel _keyPanel;
         private DpiPanel _dpiPanel;
-        private Panel _perfPlaceholder;
-        private Panel _macroPlaceholder;
+        private PerformancePanel _perfPanel;
+        private TabControl _macroDeviceTabs;
+        private MacroPanel _macroPanel;
+        private DevicePanel _devicePanel;
+        private string _mouseFw = "--";
+        private string _dongleFw = "--";
         private int _activeTab = 0;
 
         public MainForm()
@@ -203,20 +207,22 @@ namespace Jdm11Control.UI
 
             _keyPanel = new KeyMappingPanel(OnKeysEdited, ShowStatus);
             _dpiPanel = new DpiPanel(OnConfigEdited, SaveState);
-            _perfPlaceholder = CreatePlaceholder("Performans / Performance");
-            _macroPlaceholder = CreatePlaceholder("Makro & Cihaz / Macro & Device");
+            _perfPanel = new PerformancePanel(OnConfigEdited);
 
-            _contentHost.Controls.AddRange(new Control[] { _keyPanel, _dpiPanel, _perfPlaceholder, _macroPlaceholder });
+            _macroDeviceTabs = new TabControl { Dock = DockStyle.Fill, Font = Theme.FontBase };
+            TabPage tpMacro = new TabPage { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary };
+            _macroPanel = new MacroPanel(OnMacrosUploaded, SaveAndSyncMacrosLocal, ShowStatus);
+            tpMacro.Controls.Add(_macroPanel);
+
+            TabPage tpDevice = new TabPage { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary };
+            _devicePanel = new DevicePanel(_store, OnProfilesEdited, OnFactoryResetRequested, ShowStatus);
+            tpDevice.Controls.Add(_devicePanel);
+
+            _macroDeviceTabs.TabPages.Add(tpMacro);
+            _macroDeviceTabs.TabPages.Add(tpDevice);
+
+            _contentHost.Controls.AddRange(new Control[] { _keyPanel, _dpiPanel, _perfPanel, _macroDeviceTabs });
             SwitchTab(0);
-        }
-
-        private static Panel CreatePlaceholder(string title)
-        {
-            Panel p = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgDark };
-            Label l = Theme.CreateLabel(title, Theme.FontTitle, Theme.TextMuted);
-            l.Location = new Point(24, 24);
-            p.Controls.Add(l);
-            return p;
         }
 
         private void SwitchTab(int idx)
@@ -224,8 +230,8 @@ namespace Jdm11Control.UI
             _activeTab = idx;
             _keyPanel.Visible = idx == 0;
             _dpiPanel.Visible = idx == 1;
-            _perfPlaceholder.Visible = idx == 2;
-            _macroPlaceholder.Visible = idx == 3;
+            _perfPanel.Visible = idx == 2;
+            _macroDeviceTabs.Visible = idx == 3;
 
             for (int i = 0; i < 4; i++)
             {
@@ -237,8 +243,12 @@ namespace Jdm11Control.UI
         {
             RefreshProfileCombo();
             MouseProfile prof = ActiveProfile;
+            bool isWired = _client != null && _client.IsWired;
             _keyPanel.BindState(prof, _state.Macros);
             _dpiPanel.BindState(prof);
+            _perfPanel.BindState(prof, isWired);
+            _macroPanel.BindState(_state.Macros);
+            _devicePanel.BindState(_state, _mouseFw, _dongleFw);
         }
 
         private void RefreshProfileCombo()
@@ -306,6 +316,57 @@ namespace Jdm11Control.UI
             }
         }
 
+        private void OnProfilesEdited()
+        {
+            SaveState();
+            RefreshProfileCombo();
+        }
+
+        private void SaveAndSyncMacrosLocal()
+        {
+            SaveState();
+            _keyPanel.RefreshMacroList();
+        }
+
+        private void OnMacrosUploaded()
+        {
+            SaveAndSyncMacrosLocal();
+            if (_client != null && _client.IsConnected)
+            {
+                List<MacroDefinition> snapshot = new List<MacroDefinition>();
+                for (int i = 0; i < _state.Macros.Count; i++) snapshot.Add(_state.Macros[i].Clone());
+                MouseKeyMapping[] keysSnapshot = ActiveProfile.MouseKeys.ToArray();
+                Task.Run(delegate
+                {
+                    _client.SetMacro(snapshot);
+                    _client.SetMouseKeys(keysSnapshot);
+                    SafeUi(delegate { ShowStatus(Localization.T("savedMsg"), false); });
+                });
+            }
+        }
+
+        private void OnFactoryResetRequested()
+        {
+            MouseProfile p = ActiveProfile;
+            p.MouseKeys = new List<MouseKeyMapping>(Jdm11Constants.CreateDefaultMouseKeys());
+            p.Config = Jdm11Constants.CreateDefaultConfig();
+            _state.Macros.Clear();
+            SaveState();
+            BindCurrentProfile();
+            if (_client != null && _client.IsConnected)
+            {
+                Task.Run(delegate
+                {
+                    _client.RestoreFactorySettings();
+                    SafeUi(delegate { ShowStatus(Localization.T("resetDoneMsg"), false); });
+                });
+            }
+            else
+            {
+                ShowStatus(Localization.T("resetDoneMsg"), false);
+            }
+        }
+
         private void SaveState()
         {
             try
@@ -363,6 +424,7 @@ namespace Jdm11Control.UI
                         {
                             ActiveProfile.Config.ReportRate = rate;
                             _dpiPanel.UpdateLiveDpiIndex(dpiIdx);
+                            _perfPanel.UpdateLiveReportRate(rate);
                         });
                     };
                     client.BatteryUpdated += delegate(int pct, int chg)
@@ -375,6 +437,8 @@ namespace Jdm11Control.UI
 
                     client.GetConnectStatus();
                     client.GetMouseInfo();
+                    string mFw = client.GetVersionInfo();
+                    string dFw = info.IsWired ? "--" : client.GetDongleVersion();
                     MouseKeyMapping[] hwKeys = client.GetMouseKeys(ActiveProfile.MouseKeys.ToArray());
                     MouseConfig hwCfg = client.GetMouseConfigInfo();
                     BatteryStatus bat = client.GetBatteryInfo(500);
@@ -382,6 +446,8 @@ namespace Jdm11Control.UI
                     SafeUi(delegate
                     {
                         _lblOfflineBanner.Visible = false;
+                        _mouseFw = mFw;
+                        _dongleFw = dFw;
                         MouseProfile p = ActiveProfile;
                         p.MouseKeys = new List<MouseKeyMapping>(hwKeys);
                         p.Config = hwCfg;
@@ -447,6 +513,14 @@ namespace Jdm11Control.UI
 
             _keyPanel.RefreshLocalization();
             _dpiPanel.RefreshLocalization();
+            _perfPanel.RefreshLocalization();
+            _macroPanel.RefreshLocalization();
+            _devicePanel.RefreshLocalization();
+            if (_macroDeviceTabs.TabPages.Count >= 2)
+            {
+                _macroDeviceTabs.TabPages[0].Text = Localization.T("recordMacro");
+                _macroDeviceTabs.TabPages[1].Text = Localization.T("otherSetting");
+            }
             ShowStatus(Localization.T("appTitle"), false);
         }
 
