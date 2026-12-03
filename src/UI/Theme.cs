@@ -46,6 +46,29 @@ namespace Jdm11Control.UI
             return null;
         }
 
+        public static Icon LoadEmbeddedAppIcon()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream s = asm.GetManifestResourceStream("JDM11Control.jd.ico"))
+                {
+                    if (s != null)
+                        return new Icon(s);
+                }
+            }
+            catch { }
+
+            try
+            {
+                string exe = Application.ExecutablePath;
+                if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+                    return Icon.ExtractAssociatedIcon(exe);
+            }
+            catch { }
+            return null;
+        }
+
         public static Button CreateButton(string text, bool primary = false)
         {
             Button btn = new Button();

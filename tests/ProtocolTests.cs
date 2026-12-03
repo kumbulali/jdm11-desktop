@@ -542,7 +542,83 @@ namespace Jdm11Control.Tests
                 AssertTrue(hwnd != IntPtr.Zero && form.IsHandleCreated, "MainForm handle created");
                 AssertTrue(form.Text.Contains("JDM11"), "MainForm title set");
                 AssertTrue(Theme.LoadEmbeddedMouseImage() != null, "Embedded mouse.png loaded");
+                AssertTrue(form.Icon != null, "MainForm JD icon loaded");
+                AssertTrue(form.IsTrayIconInitialized, "MainForm NotifyIcon initialized");
             }
+        }
+
+        private static void Test_AppIconAndTrayTooltipFormatting()
+        {
+            using (System.Drawing.Icon ic = Theme.LoadEmbeddedAppIcon())
+            {
+                AssertTrue(ic != null && ic.Width > 0, "Embedded jd.ico loaded");
+            }
+            string disc = MainForm.FormatTrayTooltip("JDM11 Control", "2.4G", -1, false, false, false, "Pil", "Bağlı Değil");
+            AssertTrue(disc.Contains("Bağlı Değil"), "Disconnected tooltip");
+            string wired = MainForm.FormatTrayTooltip("JDM11 Control", "Kablolu", 100, false, true, true, "Pil", "Bağlı Değil");
+            AssertTrue(wired.Contains("USB"), "Wired tooltip");
+            string longTip = MainForm.FormatTrayTooltip("JDM11 Control Very Long Application Name Prefix", "2.4G Wireless Mode", 88, true, false, true, "Battery", "Disconnected");
+            AssertTrue(longTip.Length <= 63, "Tray tooltip capped at 63 chars for NotifyIcon");
+        }
+
+        private sealed class InMemoryStartupStore : IStartupStore
+        {
+            public readonly Dictionary<string, string> Values = new Dictionary<string, string>();
+            public string ReadValue(string name)
+            {
+                string v;
+                return Values.TryGetValue(name, out v) ? v : null;
+            }
+            public void WriteValue(string name, string value) { Values[name] = value; }
+            public void DeleteValue(string name) { Values.Remove(name); }
+        }
+
+        private static void Test_StartupManagerRoundTrip()
+        {
+            InMemoryStartupStore store = new InMemoryStartupStore();
+            AssertTrue(!StartupManager.IsEnabled(store), "Initially disabled");
+            StartupManager.SetEnabled(true, @"C:\Program Files\JDM11Control\JDM11Control.exe", store);
+            AssertTrue(StartupManager.IsEnabled(store), "Enabled after SetEnabled(true)");
+            AssertEqual("\"C:\\Program Files\\JDM11Control\\JDM11Control.exe\" --minimized", store.ReadValue(StartupManager.ValueName), "Startup command includes --minimized");
+            StartupManager.SetEnabled(false, null, store);
+            AssertTrue(!StartupManager.IsEnabled(store), "Disabled after SetEnabled(false)");
+        }
+
+        private static void Test_SingleInstanceIpcLoopback()
+        {
+            string testBase = @"Local\JDM11Test_IPC_" + Guid.NewGuid().ToString("N");
+            string received = null;
+            using (System.Threading.ManualResetEvent evt = new System.Threading.ManualResetEvent(false))
+            using (SingleInstanceManager primary = new SingleInstanceManager(testBase))
+            {
+                AssertTrue(primary.IsFirstInstance, "Primary owns mutex");
+                primary.StartListening(delegate(string cmd)
+                {
+                    received = cmd;
+                    evt.Set();
+                });
+
+                using (SingleInstanceManager secondary = new SingleInstanceManager(testBase))
+                {
+                    AssertTrue(!secondary.IsFirstInstance, "Secondary does not own mutex");
+                    bool sent = SingleInstanceManager.SendCommand("SHOW", 1500, testBase);
+                    AssertTrue(sent, "Secondary sent SHOW over IPC event");
+                }
+
+                AssertTrue(evt.WaitOne(2000), "Primary received IPC command");
+                AssertEqual("SHOW", received, "Received SHOW command");
+            }
+        }
+
+        private static void Test_InstallEngineDefaults()
+        {
+            string defDir = Jdm11Control.Installer.InstallEngine.GetDefaultInstallDir();
+            AssertTrue(defDir.EndsWith("JDM11Control", StringComparison.OrdinalIgnoreCase), "Default dir ends with JDM11Control");
+            AssertTrue(defDir.IndexOf("Program Files", StringComparison.OrdinalIgnoreCase) >= 0, "Default dir is under Program Files");
+            AssertEqual(@"C:\Program Files\JDM11Control", Jdm11Control.Installer.InstallEngine.NormalizeInstallDir(@"C:\Program Files\JDM11Control\"), "Normalize strips trailing slash");
+            AssertEqual("\"C:\\Program Files\\JDM11Control\\JDM11Control.exe\" --minimized",
+                Jdm11Control.Installer.InstallEngine.BuildStartupCommand(@"C:\Program Files\JDM11Control\JDM11Control.exe"),
+                "Installer startup command format");
         }
 
         [STAThread]
@@ -571,6 +647,10 @@ namespace Jdm11Control.Tests
             RunTest("Test_NormalizeProfileClampsInvalidBounds", Test_NormalizeProfileClampsInvalidBounds);
             RunTest("Test_MacroDeleteReindexesKeyBindings", Test_MacroDeleteReindexesKeyBindings);
             RunTest("Test_ProfileStorePrefersNewerFallbackWhenBothExist", Test_ProfileStorePrefersNewerFallbackWhenBothExist);
+            RunTest("Test_AppIconAndTrayTooltipFormatting", Test_AppIconAndTrayTooltipFormatting);
+            RunTest("Test_StartupManagerRoundTrip", Test_StartupManagerRoundTrip);
+            RunTest("Test_SingleInstanceIpcLoopback", Test_SingleInstanceIpcLoopback);
+            RunTest("Test_InstallEngineDefaults", Test_InstallEngineDefaults);
 
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;

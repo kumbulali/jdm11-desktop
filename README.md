@@ -12,9 +12,16 @@ Built as a pure native `.NET Framework 4.x` WinForms application communicating d
 - **Macro Editor:** Create/rename/delete up to 32 macros, choose firmware loop modes (`Once`, `Cycle while holding`, `Loop until another key`, `Loop until same key`), record keyboard/mouse events inside the app window or add steps manually, and upload to onboard mouse memory.
 - **Portable Profiles & Localization:** Stores profiles and macros in `jdm11_data.json` next to `JDM11Control.exe` (falls back to `%AppData%\JDM11Control\jdm11_data.json` if read-only), with JSON import/export, Turkish/English UI, and factory reset.
 
-## Quick Start (Portable)
-1. Download `JDM11Control.exe` from **Releases**.
-2. Run `JDM11Control.exe` on Windows 10 / 11 (no installation required).
+- **Background Tray Service & Single Instance:** Minimizes to the system tray with the **JD** icon when closed (`X`), monitors hot-plug & live battery/DPI in the background, supports `--minimized` Windows startup auto-run, and brings the existing window forward on relaunch.
+- **Native Windows Setup (`JDM11ControlSetup.exe`):** Installs under `C:\Program Files\JDM11Control\`, offers optional Desktop and Start Menu shortcuts, configures Windows startup, and registers a full uninstaller in Windows Apps & Features.
+
+## Quick Start
+### Option 1: Windows Installer (Recommended)
+1. Run `dist\JDM11ControlSetup.exe` (prompts for Administrator permission to install under `Program Files`).
+2. Choose whether to create a **Desktop JD shortcut**, Start Menu shortcut, and **Start with Windows in background tray**.
+
+### Option 2: Portable
+1. Run `dist\JDM11Control.exe` directly on Windows 10 / 11 (no installation required).
 
 ## Build from Source
 Requires only built-in Windows PowerShell and `.NET Framework 4.x` (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`):
@@ -23,6 +30,6 @@ Requires only built-in Windows PowerShell and `.NET Framework 4.x` (`C:\Windows\
 # Run unit tests
 powershell -ExecutionPolicy Bypass -File build.ps1 -RunTests
 
-# Build single portable dist\JDM11Control.exe
+# Build dist\JDM11Control.exe and dist\JDM11ControlSetup.exe
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```

@@ -20,8 +20,50 @@ namespace Jdm11Control.UI
         private List<HidDeviceInfo> _foundDevices = new List<HidDeviceInfo>();
         private Timer _hotplugTimer;
 
+        private readonly bool _startMinimized;
+        private bool _initialShowDone;
+        private bool _initialScanStarted;
+        private bool _allowExit;
+        private bool _shownTrayBalloon;
+        private bool _isConnectedNow;
+        private bool _isWiredNow;
+        private int _lastBatteryPct = -1;
+        private int _lastBatteryChg;
+
+        private NotifyIcon _trayIcon;
+        private ContextMenuStrip _trayMenu;
+        private ToolStripMenuItem _miOpen;
+        private ToolStripMenuItem _miRefresh;
+        private ToolStripMenuItem _miAutoStart;
+        private ToolStripMenuItem _miExit;
+        private Icon _appIcon;
+
         public MacroPanel MacroPanelForTest { get { return _macroPanel; } }
         public void ShowMacroTabForTest() { SwitchTab(3); }
+        public bool IsTrayIconInitialized { get { return _trayIcon != null; } }
+
+        public static string FormatTrayTooltip(string appName, string modeLabel, int batteryPct, bool isCharging, bool isWired, bool isConnected, string batteryWord, string disconnectedWord)
+        {
+            string text;
+            if (!isConnected)
+            {
+                text = string.Format("{0} - {1}", appName, disconnectedWord);
+            }
+            else if (isWired)
+            {
+                text = string.Format("{0} - {1} (USB)", appName, modeLabel);
+            }
+            else if (batteryPct >= 0)
+            {
+                text = string.Format("{0} - {1} | {2}: {3}%{4}", appName, modeLabel, batteryWord, batteryPct, isCharging ? " +" : "");
+            }
+            else
+            {
+                text = string.Format("{0} - {1}", appName, modeLabel);
+            }
+            if (text.Length > 63) text = text.Substring(0, 63);
+            return text;
+        }
 
         public static bool ShouldReconnect(bool hasConnectedClient, string currentDevicePath, string selectedDevicePath, bool forceRefresh)
         {
@@ -61,8 +103,13 @@ namespace Jdm11Control.UI
         private string _dongleFw = "--";
         private int _activeTab = 0;
 
-        public MainForm()
+        public MainForm() : this(false)
         {
+        }
+
+        public MainForm(bool startMinimized)
+        {
+            _startMinimized = startMinimized;
             _store = ProfileStore.CreateDefault();
             _state = _store.Load();
             Localization.CurrentLang = _state.Language;
@@ -75,6 +122,9 @@ namespace Jdm11Control.UI
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontBase;
 
+            _appIcon = Theme.LoadEmbeddedAppIcon();
+            if (_appIcon != null) Icon = _appIcon;
+
             _hotplugTimer = new Timer { Interval = 350 };
             _hotplugTimer.Tick += delegate
             {
@@ -83,11 +133,77 @@ namespace Jdm11Control.UI
             };
 
             BuildLayout();
+            BuildTrayIcon();
             BindCurrentProfile();
             RefreshLocalization();
 
-            Shown += delegate { ScanAndConnectAsync(); };
-            FormClosing += delegate { DisconnectCurrent(); };
+            Shown += delegate { StartInitialScan(); };
+            FormClosing += OnMainFormClosing;
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if (_startMinimized && !_initialShowDone)
+            {
+                _initialShowDone = true;
+                if (!IsHandleCreated) CreateHandle();
+                ShowInTaskbar = false;
+                base.SetVisibleCore(false);
+                if (_trayIcon != null) _trayIcon.Visible = true;
+                StartInitialScan();
+                return;
+            }
+            base.SetVisibleCore(value);
+            if (value && _trayIcon != null) _trayIcon.Visible = true;
+        }
+
+        private void StartInitialScan()
+        {
+            if (_initialScanStarted) return;
+            _initialScanStarted = true;
+            ScanAndConnectAsync();
+        }
+
+        private void OnMainFormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                HideToTray(true);
+                return;
+            }
+            if (_trayIcon != null) _trayIcon.Visible = false;
+            DisconnectCurrent();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_hotplugTimer != null)
+                {
+                    _hotplugTimer.Dispose();
+                    _hotplugTimer = null;
+                }
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                    _trayIcon = null;
+                }
+                if (_trayMenu != null)
+                {
+                    _trayMenu.Dispose();
+                    _trayMenu = null;
+                }
+                if (_appIcon != null)
+                {
+                    _appIcon.Dispose();
+                    _appIcon = null;
+                }
+                DisconnectCurrent();
+            }
+            base.Dispose(disposing);
         }
 
         private MouseProfile ActiveProfile
@@ -241,7 +357,7 @@ namespace Jdm11Control.UI
             tpMacro.Controls.Add(_macroPanel);
 
             TabPage tpDevice = new TabPage { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary };
-            _devicePanel = new DevicePanel(_store, OnProfilesEdited, OnFactoryResetRequested, ShowStatus);
+            _devicePanel = new DevicePanel(_store, OnProfilesEdited, OnFactoryResetRequested, ShowStatus, OnAutoStartToggled);
             tpDevice.Controls.Add(_devicePanel);
 
             _macroDeviceTabs.TabPages.Add(tpMacro);
@@ -474,6 +590,11 @@ namespace Jdm11Control.UI
                         _cmbDevices.SelectedIndex = 0;
                         _lblOfflineBanner.Visible = true;
                         _lblBattery.Text = "-- %";
+                        _isConnectedNow = false;
+                        _isWiredNow = false;
+                        _lastBatteryPct = -1;
+                        _lastBatteryChg = 0;
+                        UpdateTrayTooltip();
                     }
                     else
                     {
@@ -524,6 +645,11 @@ namespace Jdm11Control.UI
                         {
                             _lblOfflineBanner.Visible = true;
                             _lblBattery.Text = "-- %";
+                            _isConnectedNow = false;
+                            _isWiredNow = false;
+                            _lastBatteryPct = -1;
+                            _lastBatteryChg = 0;
+                            UpdateTrayTooltip();
                             ShowStatus(ex.Message, true);
                         });
                     }
@@ -560,24 +686,33 @@ namespace Jdm11Control.UI
                 _lblOfflineBanner.Visible = !synced;
                 _mouseFw = mFw;
                 _dongleFw = dFw;
+                _isConnectedNow = true;
+                _isWiredNow = info.IsWired;
                 if (synced) SaveState();
                 BindCurrentProfile();
                 if (bat != null) UpdateBatteryLabel(bat.BatteryValue, bat.ChargeFlag);
+                else UpdateTrayTooltip();
                 ShowStatus(info.IsWired ? Localization.T("wiredConnect") : Localization.T("2.4GConnect"), !synced);
             });
         }
 
         private void UpdateBatteryLabel(int pct, int chg)
         {
-            if (_client != null && _client.IsWired)
+            _isConnectedNow = _client != null && _client.IsConnected;
+            _isWiredNow = _client != null && _client.IsWired;
+            _lastBatteryPct = pct;
+            _lastBatteryChg = chg;
+            if (_isWiredNow)
             {
                 _lblBattery.Text = "USB";
                 _lblBattery.ForeColor = Theme.Success;
+                UpdateTrayTooltip();
                 return;
             }
             string suffix = chg != 0 ? (" ⚡ " + Localization.T("charging")) : "";
             _lblBattery.Text = string.Format("{0}: {1}%{2}", Localization.T("battery"), pct, suffix);
             _lblBattery.ForeColor = pct <= 20 ? Theme.Warning : Theme.Success;
+            UpdateTrayTooltip();
         }
 
         private void DisconnectCurrent()
@@ -624,7 +759,163 @@ namespace Jdm11Control.UI
                 _macroDeviceTabs.TabPages[0].Text = Localization.T("recordMacro");
                 _macroDeviceTabs.TabPages[1].Text = Localization.T("otherSetting");
             }
+            if (_miOpen != null)
+            {
+                _miOpen.Text = Localization.T("trayOpen");
+                _miRefresh.Text = Localization.T("trayRefresh");
+                _miAutoStart.Text = Localization.T("trayStartWithWindows");
+                _miExit.Text = Localization.T("trayExit");
+            }
+            UpdateTrayTooltip();
             ShowStatus(Localization.T("appTitle"), false);
+        }
+
+        private void BuildTrayIcon()
+        {
+            _trayMenu = new ContextMenuStrip();
+            _trayMenu.Renderer = new DarkMenuRenderer();
+            _trayMenu.BackColor = Theme.Surface;
+            _trayMenu.ForeColor = Theme.TextPrimary;
+            _trayMenu.Font = Theme.FontBase;
+
+            _miOpen = new ToolStripMenuItem();
+            _miOpen.Font = Theme.FontBold;
+            _miOpen.Click += delegate { RestoreFromTray(); };
+
+            _miRefresh = new ToolStripMenuItem();
+            _miRefresh.Click += delegate { _forceReconnect = true; ScanAndConnectAsync(); };
+
+            _miAutoStart = new ToolStripMenuItem();
+            _miAutoStart.Checked = StartupManager.IsEnabled();
+            _miAutoStart.Click += delegate { OnAutoStartToggled(!_miAutoStart.Checked); };
+
+            _miExit = new ToolStripMenuItem();
+            _miExit.Click += delegate { ExitApplication(); };
+
+            _trayMenu.Items.AddRange(new ToolStripItem[]
+            {
+                _miOpen,
+                _miRefresh,
+                new ToolStripSeparator(),
+                _miAutoStart,
+                new ToolStripSeparator(),
+                _miExit
+            });
+
+            _trayIcon = new NotifyIcon();
+            _trayIcon.Icon = _appIcon ?? SystemIcons.Application;
+            _trayIcon.ContextMenuStrip = _trayMenu;
+            _trayIcon.MouseClick += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) RestoreFromTray();
+            };
+            _trayIcon.DoubleClick += delegate { RestoreFromTray(); };
+            UpdateTrayTooltip();
+        }
+
+        private void OnAutoStartToggled(bool enabled)
+        {
+            try
+            {
+                StartupManager.SetEnabled(enabled);
+                bool actual = StartupManager.IsEnabled();
+                if (_miAutoStart != null) _miAutoStart.Checked = actual;
+                if (_devicePanel != null) _devicePanel.SyncAutoStartState(actual);
+                ShowStatus(Localization.T("savedMsg"), false);
+            }
+            catch (Exception ex)
+            {
+                if (_devicePanel != null) _devicePanel.SyncAutoStartState(StartupManager.IsEnabled());
+                ShowStatus(ex.Message, true);
+            }
+        }
+
+        private void UpdateTrayTooltip()
+        {
+            if (_trayIcon == null) return;
+            string modeLabel = _isWiredNow ? Localization.T("wiredConnect") : Localization.T("2.4GConnect");
+            _trayIcon.Text = FormatTrayTooltip(
+                "JDM11 Control",
+                modeLabel,
+                _lastBatteryPct,
+                _lastBatteryChg != 0,
+                _isWiredNow,
+                _isConnectedNow,
+                Localization.T("battery"),
+                Localization.T("disconnected"));
+        }
+
+        private void HideToTray(bool showHintBalloon)
+        {
+            ShowInTaskbar = false;
+            Hide();
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = true;
+                if (showHintBalloon && !_shownTrayBalloon)
+                {
+                    _shownTrayBalloon = true;
+                    _trayIcon.ShowBalloonTip(
+                        2500,
+                        Localization.T("trayMinimizedBalloonTitle"),
+                        Localization.T("trayMinimizedBalloonText"),
+                        ToolTipIcon.Info);
+                }
+            }
+        }
+
+        public void RestoreFromTray()
+        {
+            SafeUi(delegate
+            {
+                _initialShowDone = true;
+                ShowInTaskbar = true;
+                if (!Visible) Show();
+                if (WindowState == FormWindowState.Minimized)
+                    WindowState = FormWindowState.Normal;
+                Activate();
+                BringToFront();
+            });
+        }
+
+        public void ExitApplication()
+        {
+            SafeUi(delegate
+            {
+                _allowExit = true;
+                if (_trayIcon != null) _trayIcon.Visible = false;
+                Close();
+            });
+        }
+
+        private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public DarkMenuRenderer() : base(new DarkColorTable()) { }
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = Theme.TextPrimary;
+                base.OnRenderItemText(e);
+            }
+        }
+
+        private sealed class DarkColorTable : ProfessionalColorTable
+        {
+            public override Color MenuStripGradientBegin { get { return Theme.Surface; } }
+            public override Color MenuStripGradientEnd { get { return Theme.Surface; } }
+            public override Color ToolStripDropDownBackground { get { return Theme.Surface; } }
+            public override Color MenuBorder { get { return Theme.Border; } }
+            public override Color MenuItemBorder { get { return Theme.Accent; } }
+            public override Color MenuItemSelected { get { return Theme.CardHover; } }
+            public override Color MenuItemSelectedGradientBegin { get { return Theme.CardHover; } }
+            public override Color MenuItemSelectedGradientEnd { get { return Theme.CardHover; } }
+            public override Color ImageMarginGradientBegin { get { return Theme.Surface; } }
+            public override Color ImageMarginGradientMiddle { get { return Theme.Surface; } }
+            public override Color ImageMarginGradientEnd { get { return Theme.Surface; } }
+            public override Color SeparatorDark { get { return Theme.Border; } }
+            public override Color SeparatorLight { get { return Theme.Border; } }
+            public override Color CheckBackground { get { return Theme.Accent; } }
+            public override Color CheckSelectedBackground { get { return Theme.AccentHover; } }
         }
 
         protected override void WndProc(ref Message m)

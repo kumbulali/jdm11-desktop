@@ -126,6 +126,15 @@ namespace Jdm11Control.Storage
             d["savedMsg"] = "Kaydedildi";
             d["resetDoneMsg"] = "Fabrika ayarlarına sıfırlandı";
             d["storagePath"] = "Veri Dosyası:";
+            d["trayOpen"] = "Aç";
+            d["trayRefresh"] = "Cihazı Yenile";
+            d["trayStartWithWindows"] = "Windows ile Başlat (Arka Plan)";
+            d["trayExit"] = "Çıkış";
+            d["trayMinimizedBalloonTitle"] = "JDM11 Control";
+            d["trayMinimizedBalloonText"] = "Arka planda çalışmaya devam ediyor. Açmak için sistem tepsisindeki JD ikonuna tıklayın.";
+            d["trayBackgroundSection"] = "Arka Plan Servis & Başlangıç";
+            d["trayAutoStartLabel"] = "Windows açılışında sistem tepsisinde gizli başlat";
+            d["trayCloseToTrayHint"] = "Pencere kapatıldığında (X) uygulama çıkış yapmaz; sistem tepsisinde çalışmaya devam eder.";
             return d;
         }
 
@@ -236,6 +245,15 @@ namespace Jdm11Control.Storage
             d["savedMsg"] = "Saved";
             d["resetDoneMsg"] = "Factory defaults restored";
             d["storagePath"] = "Data File:";
+            d["trayOpen"] = "Open";
+            d["trayRefresh"] = "Refresh Device";
+            d["trayStartWithWindows"] = "Start with Windows (Background)";
+            d["trayExit"] = "Exit";
+            d["trayMinimizedBalloonTitle"] = "JDM11 Control";
+            d["trayMinimizedBalloonText"] = "Running in the background. Click the JD tray icon to open.";
+            d["trayBackgroundSection"] = "Background Service & Startup";
+            d["trayAutoStartLabel"] = "Start minimized in system tray on Windows startup";
+            d["trayCloseToTrayHint"] = "Closing the window (X) minimizes to the system tray and keeps running in the background.";
             return d;
         }
     }

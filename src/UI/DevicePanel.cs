@@ -14,18 +14,23 @@ namespace Jdm11Control.UI
         private Action _onProfilesChanged;
         private Action _onFactoryReset;
         private Action<string, bool> _notify;
+        private Action<bool> _onAutoStartChanged;
 
         private Label _lblMouseFw, _lblDongleFw;
         private Label _lblProfilesTitle, _lblResetTitle, _lblResetTip;
+        private Label _lblBgTitle, _lblBgHint;
+        private CheckBox _chkAutoStart;
+        private bool _suppressAutoStartEvent;
         private ListBox _lstProfiles;
         private Button _btnNewProf, _btnRenameProf, _btnDelProf, _btnImport, _btnExport, _btnFactoryReset;
 
-        public DevicePanel(ProfileStore store, Action onProfilesChanged, Action onFactoryReset, Action<string, bool> notify)
+        public DevicePanel(ProfileStore store, Action onProfilesChanged, Action onFactoryReset, Action<string, bool> notify, Action<bool> onAutoStartChanged = null)
         {
             _store = store;
             _onProfilesChanged = onProfilesChanged;
             _onFactoryReset = onFactoryReset;
             _notify = notify;
+            _onAutoStartChanged = onAutoStartChanged;
             Dock = DockStyle.Fill;
             BackColor = Theme.BgDark;
             Padding = new Padding(8);
@@ -52,7 +57,7 @@ namespace Jdm11Control.UI
             PictureBox pic = new PictureBox
             {
                 Dock = DockStyle.Top,
-                Height = 200,
+                Height = 145,
                 SizeMode = PictureBoxSizeMode.Zoom,
                 Image = Theme.LoadEmbeddedMouseImage()
             };
@@ -60,13 +65,13 @@ namespace Jdm11Control.UI
 
             _lblMouseFw = Theme.CreateLabel("Mouse Firmware: --", Theme.FontBold, Theme.TextPrimary);
             _lblMouseFw.Dock = DockStyle.Top;
-            _lblMouseFw.Padding = new Padding(0, 12, 0, 4);
+            _lblMouseFw.Padding = new Padding(0, 8, 0, 4);
             left.Controls.Add(_lblMouseFw);
             _lblMouseFw.BringToFront();
 
             _lblDongleFw = Theme.CreateLabel("Receiver Firmware: --", Theme.FontBold, Theme.TextPrimary);
             _lblDongleFw.Dock = DockStyle.Top;
-            _lblDongleFw.Padding = new Padding(0, 4, 0, 18);
+            _lblDongleFw.Padding = new Padding(0, 4, 0, 14);
             left.Controls.Add(_lblDongleFw);
             _lblDongleFw.BringToFront();
 
@@ -78,13 +83,13 @@ namespace Jdm11Control.UI
             _lblResetTip = Theme.CreateLabel("", Theme.FontBase, Theme.TextMuted);
             _lblResetTip.Dock = DockStyle.Top;
             _lblResetTip.MaximumSize = new Size(360, 0);
-            _lblResetTip.Padding = new Padding(0, 6, 0, 12);
+            _lblResetTip.Padding = new Padding(0, 6, 0, 10);
             left.Controls.Add(_lblResetTip);
             _lblResetTip.BringToFront();
 
             _btnFactoryReset = Theme.CreateButton("", true);
             _btnFactoryReset.Dock = DockStyle.Top;
-            _btnFactoryReset.Height = 40;
+            _btnFactoryReset.Height = 38;
             _btnFactoryReset.Click += delegate
             {
                 if (MessageBox.Show(Localization.T("resetConfirm"), Localization.T("restoreFactorySetting"),
@@ -95,6 +100,37 @@ namespace Jdm11Control.UI
             };
             left.Controls.Add(_btnFactoryReset);
             _btnFactoryReset.BringToFront();
+
+            _lblBgTitle = Theme.CreateLabel("", Theme.FontBold, Theme.TextPrimary);
+            _lblBgTitle.Dock = DockStyle.Top;
+            _lblBgTitle.Padding = new Padding(0, 16, 0, 4);
+            left.Controls.Add(_lblBgTitle);
+            _lblBgTitle.BringToFront();
+
+            _chkAutoStart = new CheckBox
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                ForeColor = Theme.TextPrimary,
+                BackColor = Theme.Card,
+                Font = Theme.FontBase,
+                Padding = new Padding(0, 2, 0, 2),
+                Checked = StartupManager.IsEnabled()
+            };
+            _chkAutoStart.CheckedChanged += delegate
+            {
+                if (_suppressAutoStartEvent) return;
+                if (_onAutoStartChanged != null) _onAutoStartChanged(_chkAutoStart.Checked);
+            };
+            left.Controls.Add(_chkAutoStart);
+            _chkAutoStart.BringToFront();
+
+            _lblBgHint = Theme.CreateLabel("", Theme.FontSmall, Theme.TextMuted);
+            _lblBgHint.Dock = DockStyle.Top;
+            _lblBgHint.MaximumSize = new Size(360, 0);
+            _lblBgHint.Padding = new Padding(0, 4, 0, 0);
+            left.Controls.Add(_lblBgHint);
+            _lblBgHint.BringToFront();
 
             // Right: Profile Manager
             Panel right = Theme.CreateCardPanel();
@@ -263,12 +299,23 @@ namespace Jdm11Control.UI
             }
         }
 
+        public void SyncAutoStartState(bool enabled)
+        {
+            if (_chkAutoStart == null || _chkAutoStart.Checked == enabled) return;
+            _suppressAutoStartEvent = true;
+            _chkAutoStart.Checked = enabled;
+            _suppressAutoStartEvent = false;
+        }
+
         public void RefreshLocalization()
         {
             _lblProfilesTitle.Text = Localization.T("profiles");
             _lblResetTitle.Text = Localization.T("restoreFactorySetting");
             _lblResetTip.Text = Localization.T("restoreFactoryTip");
             _btnFactoryReset.Text = Localization.T("restoreFactorySetting");
+            _lblBgTitle.Text = Localization.T("trayBackgroundSection");
+            _chkAutoStart.Text = Localization.T("trayAutoStartLabel");
+            _lblBgHint.Text = Localization.T("trayCloseToTrayHint");
             _btnNewProf.Text = Localization.T("createProfile");
             _btnRenameProf.Text = Localization.T("rename");
             _btnDelProf.Text = Localization.T("delete");
