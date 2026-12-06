@@ -33,3 +33,6 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -RunTests
 # Build dist\JDM11Control.exe and dist\JDM11ControlSetup.exe
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
+
+## License
+Licensed under the [MIT License](LICENSE).
