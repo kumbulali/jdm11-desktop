@@ -135,6 +135,10 @@ namespace Jdm11Control.Storage
             d["trayBackgroundSection"] = "Arka Plan Servis & Başlangıç";
             d["trayAutoStartLabel"] = "Windows açılışında sistem tepsisinde gizli başlat";
             d["trayCloseToTrayHint"] = "Pencere kapatıldığında (X) uygulama çıkış yapmaz; sistem tepsisinde çalışmaya devam eder.";
+            d["chargingNotifyTitle"] = "JDM11 Control";
+            d["chargingNotifyText"] = "Mouse şarj oluyor.";
+            d["chargingNotifyWithPct"] = "Mouse şarj oluyor (%{0}).";
+            d["chargingNotifyWired"] = "Mouse kablolu bağlantıda şarj oluyor.";
             return d;
         }
 
@@ -254,6 +258,10 @@ namespace Jdm11Control.Storage
             d["trayBackgroundSection"] = "Background Service & Startup";
             d["trayAutoStartLabel"] = "Start minimized in system tray on Windows startup";
             d["trayCloseToTrayHint"] = "Closing the window (X) minimizes to the system tray and keeps running in the background.";
+            d["chargingNotifyTitle"] = "JDM11 Control";
+            d["chargingNotifyText"] = "Mouse is charging.";
+            d["chargingNotifyWithPct"] = "Mouse is charging ({0}%).";
+            d["chargingNotifyWired"] = "Mouse is charging via USB cable.";
             return d;
         }
     }

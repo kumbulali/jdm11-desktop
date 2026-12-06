@@ -30,7 +30,7 @@ namespace Jdm11Control.Installer
     public static class InstallEngine
     {
         public const string AppDisplayName = "JDM11 Control";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.1.0";
         public const string PublisherName = "JamesDonkey JDM11 Community";
         public const string ExeFileName = "JDM11Control.exe";
         public const string UninstallerFileName = "Uninstall.exe";

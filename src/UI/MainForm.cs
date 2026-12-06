@@ -19,6 +19,8 @@ namespace Jdm11Control.UI
         private bool _forceReconnect;
         private List<HidDeviceInfo> _foundDevices = new List<HidDeviceInfo>();
         private Timer _hotplugTimer;
+        private Timer _batteryPollTimer;
+        private Timer _postUnplugBatteryTimer;
 
         private readonly bool _startMinimized;
         private bool _initialShowDone;
@@ -27,6 +29,10 @@ namespace Jdm11Control.UI
         private bool _shownTrayBalloon;
         private bool _isConnectedNow;
         private bool _isWiredNow;
+        private bool _wasWiredBefore;
+        private bool _hasChargeBaseline;
+        private bool _lastChargingState;
+        private int _lastMouseStatus = -1;
         private int _lastBatteryPct = -1;
         private int _lastBatteryChg;
 
@@ -65,6 +71,13 @@ namespace Jdm11Control.UI
             return text;
         }
 
+        public static bool ShouldShowChargingNotification(bool wasCharging, bool isCharging, bool hasBaseline, int userNotificationState)
+        {
+            if (!hasBaseline) return false;
+            if (wasCharging || !isCharging) return false;
+            return userNotificationState == NativeMethods.QUNS_ACCEPTS_NOTIFICATIONS;
+        }
+
         public static bool ShouldReconnect(bool hasConnectedClient, string currentDevicePath, string selectedDevicePath, bool forceRefresh)
         {
             if (forceRefresh || !hasConnectedClient) return true;
@@ -82,6 +95,7 @@ namespace Jdm11Control.UI
             return true;
         }
 
+        private PictureBox _picLogo;
         private Label _lblTitle;
         private ComboBox _cmbDevices;
         private Button _btnRefresh;
@@ -118,6 +132,7 @@ namespace Jdm11Control.UI
             Size = new Size(1080, 720);
             MinimumSize = new Size(960, 640);
             StartPosition = FormStartPosition.CenterScreen;
+            ShowInTaskbar = !startMinimized;
             BackColor = Theme.BgDark;
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontBase;
@@ -130,6 +145,16 @@ namespace Jdm11Control.UI
             {
                 _hotplugTimer.Stop();
                 ScanAndConnectAsync();
+            };
+
+            _batteryPollTimer = new Timer { Interval = 20000 };
+            _batteryPollTimer.Tick += delegate { PollBatteryAsync(); };
+
+            _postUnplugBatteryTimer = new Timer { Interval = 4000 };
+            _postUnplugBatteryTimer.Tick += delegate
+            {
+                _postUnplugBatteryTimer.Stop();
+                PollBatteryAsync();
             };
 
             BuildLayout();
@@ -147,7 +172,6 @@ namespace Jdm11Control.UI
             {
                 _initialShowDone = true;
                 if (!IsHandleCreated) CreateHandle();
-                ShowInTaskbar = false;
                 base.SetVisibleCore(false);
                 if (_trayIcon != null) _trayIcon.Visible = true;
                 StartInitialScan();
@@ -172,6 +196,7 @@ namespace Jdm11Control.UI
                 HideToTray(true);
                 return;
             }
+            Hide();
             if (_trayIcon != null) _trayIcon.Visible = false;
             DisconnectCurrent();
         }
@@ -184,6 +209,16 @@ namespace Jdm11Control.UI
                 {
                     _hotplugTimer.Dispose();
                     _hotplugTimer = null;
+                }
+                if (_batteryPollTimer != null)
+                {
+                    _batteryPollTimer.Dispose();
+                    _batteryPollTimer = null;
+                }
+                if (_postUnplugBatteryTimer != null)
+                {
+                    _postUnplugBatteryTimer.Dispose();
+                    _postUnplugBatteryTimer = null;
                 }
                 if (_trayIcon != null)
                 {
@@ -229,9 +264,25 @@ namespace Jdm11Control.UI
             Panel header = new Panel { Dock = DockStyle.Top, Height = 60, BackColor = Theme.Surface, Padding = new Padding(14, 10, 14, 10) };
             Controls.Add(header);
 
-            _lblTitle = Theme.CreateLabel("JAMESDONKEY JDM11", Theme.FontTitle, Theme.TextPrimary);
-            _lblTitle.Location = new Point(14, 17);
-            header.Controls.Add(_lblTitle);
+            Image logoImg = Theme.LoadEmbeddedLogoImage();
+            if (logoImg != null)
+            {
+                _picLogo = new PictureBox
+                {
+                    Location = new Point(14, 10),
+                    Size = new Size(166, 40),
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    BackColor = Color.Transparent,
+                    Image = logoImg
+                };
+                header.Controls.Add(_picLogo);
+            }
+            else
+            {
+                _lblTitle = Theme.CreateLabel("JAMESDONKEY JDM11", Theme.FontTitle, Theme.TextPrimary);
+                _lblTitle.Location = new Point(14, 17);
+                header.Controls.Add(_lblTitle);
+            }
 
             FlowLayoutPanel rightBar = new FlowLayoutPanel
             {
@@ -594,6 +645,11 @@ namespace Jdm11Control.UI
                         _isWiredNow = false;
                         _lastBatteryPct = -1;
                         _lastBatteryChg = 0;
+                        _lastMouseStatus = -1;
+                        _hasChargeBaseline = true;
+                        _lastChargingState = false;
+                        if (_batteryPollTimer != null) _batteryPollTimer.Stop();
+                        if (_postUnplugBatteryTimer != null) _postUnplugBatteryTimer.Stop();
                         UpdateTrayTooltip();
                     }
                     else
@@ -630,7 +686,9 @@ namespace Jdm11Control.UI
                         };
                         client.MouseStatusChanged += delegate(int status)
                         {
-                            if (status != 0) SyncFromHardwareAsync(client, info);
+                            int prev = _lastMouseStatus;
+                            _lastMouseStatus = status;
+                            if (status != 0 && prev == 0) SyncFromHardwareAsync(client, info);
                         };
 
                         _hidDevice = dev;
@@ -649,6 +707,7 @@ namespace Jdm11Control.UI
                             _isWiredNow = false;
                             _lastBatteryPct = -1;
                             _lastBatteryChg = 0;
+                            if (_batteryPollTimer != null) _batteryPollTimer.Stop();
                             UpdateTrayTooltip();
                             ShowStatus(ex.Message, true);
                         });
@@ -682,6 +741,10 @@ namespace Jdm11Control.UI
 
             SafeUi(delegate
             {
+                bool switchedFromWiredToWireless = _wasWiredBefore && !info.IsWired;
+                _wasWiredBefore = info.IsWired;
+                if (connStatus != 0) _lastMouseStatus = connStatus;
+
                 bool synced = ApplyHardwareSyncIfAwake(ActiveProfile, connStatus, cfgTimedOut, hwKeys, hwCfg);
                 _lblOfflineBanner.Visible = !synced;
                 _mouseFw = mFw;
@@ -690,9 +753,40 @@ namespace Jdm11Control.UI
                 _isWiredNow = info.IsWired;
                 if (synced) SaveState();
                 BindCurrentProfile();
+
                 if (bat != null) UpdateBatteryLabel(bat.BatteryValue, bat.ChargeFlag);
+                else if (info.IsWired) UpdateBatteryLabel(_lastBatteryPct, 1);
                 else UpdateTrayTooltip();
+
+                if (_batteryPollTimer != null) _batteryPollTimer.Start();
+                if (switchedFromWiredToWireless && _postUnplugBatteryTimer != null)
+                {
+                    _postUnplugBatteryTimer.Stop();
+                    _postUnplugBatteryTimer.Start();
+                }
                 ShowStatus(info.IsWired ? Localization.T("wiredConnect") : Localization.T("2.4GConnect"), !synced);
+            });
+        }
+
+        private void PollBatteryAsync()
+        {
+            Jdm11Client client = _client;
+            if (client == null || !client.IsConnected) return;
+            Task.Run(delegate
+            {
+                lock (_connLock)
+                {
+                    if (_client != client || !client.IsConnected) return;
+                    try
+                    {
+                        BatteryStatus bat = client.GetBatteryInfo(500);
+                        if (bat != null && (bat.BatteryValue > 0 || client.IsWired || bat.ChargeFlag != 0))
+                        {
+                            SafeUi(delegate { UpdateBatteryLabel(bat.BatteryValue, bat.ChargeFlag); });
+                        }
+                    }
+                    catch { }
+                }
             });
         }
 
@@ -700,19 +794,61 @@ namespace Jdm11Control.UI
         {
             _isConnectedNow = _client != null && _client.IsConnected;
             _isWiredNow = _client != null && _client.IsWired;
-            _lastBatteryPct = pct;
+            if (pct > 0) _lastBatteryPct = pct;
             _lastBatteryChg = chg;
+
+            bool isCharging = _isWiredNow || chg != 0;
+            HandleChargingNotification(isCharging, _lastBatteryPct, _isWiredNow);
+
             if (_isWiredNow)
             {
-                _lblBattery.Text = "USB";
+                _lblBattery.Text = "USB ⚡ " + Localization.T("charging");
                 _lblBattery.ForeColor = Theme.Success;
                 UpdateTrayTooltip();
                 return;
             }
+            if (_lastBatteryPct <= 0)
+            {
+                _lblBattery.Text = "-- %";
+                _lblBattery.ForeColor = Theme.TextMuted;
+                UpdateTrayTooltip();
+                return;
+            }
             string suffix = chg != 0 ? (" ⚡ " + Localization.T("charging")) : "";
-            _lblBattery.Text = string.Format("{0}: {1}%{2}", Localization.T("battery"), pct, suffix);
-            _lblBattery.ForeColor = pct <= 20 ? Theme.Warning : Theme.Success;
+            _lblBattery.Text = string.Format("{0}: {1}%{2}", Localization.T("battery"), _lastBatteryPct, suffix);
+            _lblBattery.ForeColor = _lastBatteryPct <= 20 ? Theme.Warning : Theme.Success;
             UpdateTrayTooltip();
+        }
+
+        private void HandleChargingNotification(bool isCharging, int batteryPct, bool isWired)
+        {
+            bool wasCharging = _lastChargingState;
+            bool hadBaseline = _hasChargeBaseline;
+            _hasChargeBaseline = true;
+            _lastChargingState = isCharging;
+
+            int quns = NativeMethods.QUNS_ACCEPTS_NOTIFICATIONS;
+            try
+            {
+                int queried;
+                if (NativeMethods.SHQueryUserNotificationState(out queried) == 0)
+                    quns = queried;
+            }
+            catch { }
+
+            if (_trayIcon != null && ShouldShowChargingNotification(wasCharging, isCharging, hadBaseline, quns))
+            {
+                string body;
+                if (isWired)
+                    body = Localization.T("chargingNotifyWired");
+                else if (batteryPct > 0)
+                    body = string.Format(Localization.T("chargingNotifyWithPct"), batteryPct);
+                else
+                    body = Localization.T("chargingNotifyText");
+
+                _trayIcon.Visible = true;
+                _trayIcon.ShowBalloonTip(3500, Localization.T("chargingNotifyTitle"), body, ToolTipIcon.Info);
+            }
         }
 
         private void DisconnectCurrent()
@@ -847,8 +983,9 @@ namespace Jdm11Control.UI
 
         private void HideToTray(bool showHintBalloon)
         {
-            ShowInTaskbar = false;
+            // Hide BEFORE changing ShowInTaskbar so WinForms handle recreation happens off-screen without a blank flash
             Hide();
+            if (ShowInTaskbar) ShowInTaskbar = false;
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = true;
@@ -869,7 +1006,7 @@ namespace Jdm11Control.UI
             SafeUi(delegate
             {
                 _initialShowDone = true;
-                ShowInTaskbar = true;
+                if (!ShowInTaskbar) ShowInTaskbar = true;
                 if (!Visible) Show();
                 if (WindowState == FormWindowState.Minimized)
                     WindowState = FormWindowState.Normal;
@@ -883,6 +1020,7 @@ namespace Jdm11Control.UI
             SafeUi(delegate
             {
                 _allowExit = true;
+                Hide();
                 if (_trayIcon != null) _trayIcon.Visible = false;
                 Close();
             });

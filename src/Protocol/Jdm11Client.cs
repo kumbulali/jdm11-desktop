@@ -13,6 +13,9 @@ namespace Jdm11Control.Protocol
         private readonly object _batLock = new object();
         private ManualResetEventSlim _batteryWaiter;
         private BatteryStatus _pendingBattery;
+        private readonly object _statusLock = new object();
+        private ManualResetEventSlim _statusWaiter;
+        private int? _pendingConnectStatus;
 
         public event Action<int, int> LiveDpiOrRateChanged;
         public event Action<int> LightModeChanged;
@@ -75,8 +78,21 @@ namespace Jdm11Control.Protocol
             }
             else if (o[0] == 0xAA && o[1] == 0xED)
             {
-                Action<int> h = MouseStatusChanged;
-                if (h != null) h(o[8]);
+                bool awaited = false;
+                lock (_statusLock)
+                {
+                    if (_statusWaiter != null)
+                    {
+                        _pendingConnectStatus = o[8];
+                        _statusWaiter.Set();
+                        awaited = true;
+                    }
+                }
+                if (!awaited)
+                {
+                    Action<int> h = MouseStatusChanged;
+                    if (h != null) h(o[8]);
+                }
             }
         }
 
@@ -148,14 +164,42 @@ namespace Jdm11Control.Protocol
             return string.Format("{0}.{1}.{2}", c1, c2, c3);
         }
 
-        public int GetConnectStatus()
+        public int GetConnectStatus(int timeoutMs = 500)
         {
             byte[] cmd = new byte[65];
             cmd[0] = 0; cmd[1] = 85; cmd[2] = 237; cmd[3] = 1;
-            bool ok;
-            byte[] t = SendCommand(cmd, out ok);
-            if (!ok || t.Length < 9 || t[0] != 170 || t[1] != 237) return 0;
-            return t[8];
+
+            ManualResetEventSlim waiter = new ManualResetEventSlim(false);
+            lock (_statusLock)
+            {
+                _pendingConnectStatus = null;
+                _statusWaiter = waiter;
+            }
+            try
+            {
+                bool ok;
+                byte[] reply = SendCommand(cmd, out ok, 0);
+                if (!ok) return 0;
+                if (reply != null && reply.Length >= 9 && reply[0] == 170 && reply[1] == 237)
+                    return reply[8];
+
+                if (waiter.Wait(timeoutMs))
+                {
+                    lock (_statusLock)
+                    {
+                        if (_pendingConnectStatus.HasValue) return _pendingConnectStatus.Value;
+                    }
+                }
+                return 0;
+            }
+            finally
+            {
+                lock (_statusLock)
+                {
+                    if (_statusWaiter == waiter) _statusWaiter = null;
+                }
+                waiter.Dispose();
+            }
         }
 
         public BatteryStatus GetBatteryInfo(int timeoutMs = 800)
@@ -173,7 +217,8 @@ namespace Jdm11Control.Protocol
             try
             {
                 bool ok;
-                byte[] reply = SendCommand(cmd, out ok);
+                byte[] reply = SendCommand(cmd, out ok, 0);
+                if (!ok) return null;
                 if (reply != null && reply.Length >= 10 && reply[0] == 0xAA && reply[1] == 0x30)
                 {
                     return new BatteryStatus { BatteryValue = reply[8], ChargeFlag = reply[9] };

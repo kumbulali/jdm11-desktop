@@ -16,6 +16,7 @@ if (-not (Test-Path $dist)) {
 }
 
 $mouseRes = Join-Path $root "assets\mouse.png"
+$logoRes = Join-Path $root "assets\logo.png"
 $iconRes = Join-Path $root "assets\jd.ico"
 $iconGen = Join-Path $root "tools\GenerateJdIcon.ps1"
 
@@ -33,6 +34,7 @@ if ($RunTests) {
         /win32icon:"$iconRes" `
         /r:System.Web.Extensions.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
         /resource:"$mouseRes,JDM11Control.mouse.png" `
+        /resource:"$logoRes,JDM11Control.logo.png" `
         /resource:"$iconRes,JDM11Control.jd.ico" `
         $testSources
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -49,6 +51,7 @@ $outApp = Join-Path $dist "JDM11Control.exe"
     /r:System.Drawing.dll `
     /r:System.Web.Extensions.dll `
     /resource:"$mouseRes,JDM11Control.mouse.png" `
+    /resource:"$logoRes,JDM11Control.logo.png" `
     /resource:"$iconRes,JDM11Control.jd.ico" `
     $appSources
 

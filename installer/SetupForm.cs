@@ -274,7 +274,7 @@ namespace Jdm11Control.Installer
             {
                 Text = T("JDM11 Control — Kurulum Sihirbazı", "JDM11 Control — Setup Wizard");
                 _lblHeaderTitle.Text = "JAMESDONKEY JDM11 Control";
-                _lblHeaderSub.Text = T("Masaüstü Sürücü & Arka Plan Tepsi Servisi (v1.0.0)", "Desktop Driver & Background Tray Service (v1.0.0)");
+                _lblHeaderSub.Text = T("Masaüstü Sürücü & Arka Plan Tepsi Servisi (v1.1.0)", "Desktop Driver & Background Tray Service (v1.1.0)");
                 _lblPathTitle.Text = T("Kurulum Klasörü (Program Files):", "Installation Folder (Program Files):");
                 _btnBrowse.Text = T("Gözat...", "Browse...");
                 _chkDesktop.Text = T("Masaüstüne JD ikonu (kısayol) ekle", "Create JD icon (shortcut) on Desktop");

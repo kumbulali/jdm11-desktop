@@ -542,6 +542,7 @@ namespace Jdm11Control.Tests
                 AssertTrue(hwnd != IntPtr.Zero && form.IsHandleCreated, "MainForm handle created");
                 AssertTrue(form.Text.Contains("JDM11"), "MainForm title set");
                 AssertTrue(Theme.LoadEmbeddedMouseImage() != null, "Embedded mouse.png loaded");
+                AssertTrue(Theme.LoadEmbeddedLogoImage() != null, "Embedded logo.png loaded");
                 AssertTrue(form.Icon != null, "MainForm JD icon loaded");
                 AssertTrue(form.IsTrayIconInitialized, "MainForm NotifyIcon initialized");
             }
@@ -621,6 +622,45 @@ namespace Jdm11Control.Tests
                 "Installer startup command format");
         }
 
+        private static void Test_GetConnectStatusViaInputReportAndSuppression()
+        {
+            MockHidTransport hid = new MockHidTransport(Jdm11Constants.VendorIdDongle);
+            hid.WriteInterceptor = delegate(byte[] pkt)
+            {
+                if (pkt.Length >= 3 && pkt[1] == 0x55 && pkt[2] == 0xED)
+                {
+                    byte[] reply = new byte[64];
+                    reply[0] = 0xAA; reply[1] = 0xED; reply[8] = 2;
+                    hid.SimulateUnsolicited(reply);
+                }
+                return true;
+            };
+
+            Jdm11Client client = new Jdm11Client(hid);
+            int unsolicitedCount = 0;
+            client.MouseStatusChanged += delegate(int s) { unsolicitedCount++; };
+
+            int status = client.GetConnectStatus(500);
+            AssertEqual(2, status, "GetConnectStatus receives 0xAA 0xED via InputReport");
+            AssertEqual(0, unsolicitedCount, "Awaited GetConnectStatus does not re-trigger MouseStatusChanged");
+
+            byte[] wake = new byte[64];
+            wake[0] = 0xAA; wake[1] = 0xED; wake[8] = 2;
+            hid.SimulateUnsolicited(wake);
+            AssertEqual(1, unsolicitedCount, "Genuine unsolicited 0xAA 0xED raises MouseStatusChanged");
+        }
+
+        private static void Test_ChargingNotificationFocusSafetyGate()
+        {
+            AssertTrue(!MainForm.ShouldShowChargingNotification(false, true, false, 5), "No notification without baseline");
+            AssertTrue(!MainForm.ShouldShowChargingNotification(true, true, true, 5), "No duplicate notification if already charging");
+            AssertTrue(!MainForm.ShouldShowChargingNotification(true, false, true, 5), "No notification on unplug");
+            AssertTrue(!MainForm.ShouldShowChargingNotification(false, true, true, 3), "Suppress notification in D3D fullscreen game (QUNS=3)");
+            AssertTrue(!MainForm.ShouldShowChargingNotification(false, true, true, 2), "Suppress notification when busy/fullscreen (QUNS=2)");
+            AssertTrue(!MainForm.ShouldShowChargingNotification(false, true, true, 6), "Suppress notification in quiet time (QUNS=6)");
+            AssertTrue(MainForm.ShouldShowChargingNotification(false, true, true, 5), "Show notification on false->true transition when desktop accepts notifications");
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
@@ -651,6 +691,8 @@ namespace Jdm11Control.Tests
             RunTest("Test_StartupManagerRoundTrip", Test_StartupManagerRoundTrip);
             RunTest("Test_SingleInstanceIpcLoopback", Test_SingleInstanceIpcLoopback);
             RunTest("Test_InstallEngineDefaults", Test_InstallEngineDefaults);
+            RunTest("Test_GetConnectStatusViaInputReportAndSuppression", Test_GetConnectStatusViaInputReportAndSuppression);
+            RunTest("Test_ChargingNotificationFocusSafetyGate", Test_ChargingNotificationFocusSafetyGate);
 
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;

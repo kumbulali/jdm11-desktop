@@ -26,20 +26,30 @@ namespace Jdm11Control.UI
         public static readonly Font FontSmall = new Font("Segoe UI", 8.5f, FontStyle.Regular);
 
         private static Image _cachedMouseImage;
+        private static Image _cachedLogoImage;
 
         public static Image LoadEmbeddedMouseImage()
         {
             if (_cachedMouseImage != null) return _cachedMouseImage;
+            _cachedMouseImage = LoadEmbeddedImage("JDM11Control.mouse.png");
+            return _cachedMouseImage;
+        }
+
+        public static Image LoadEmbeddedLogoImage()
+        {
+            if (_cachedLogoImage != null) return _cachedLogoImage;
+            _cachedLogoImage = LoadEmbeddedImage("JDM11Control.logo.png");
+            return _cachedLogoImage;
+        }
+
+        private static Image LoadEmbeddedImage(string resourceName)
+        {
             try
             {
                 Assembly asm = Assembly.GetExecutingAssembly();
-                using (Stream s = asm.GetManifestResourceStream("JDM11Control.mouse.png"))
+                using (Stream s = asm.GetManifestResourceStream(resourceName))
                 {
-                    if (s != null)
-                    {
-                        _cachedMouseImage = Image.FromStream(s);
-                        return _cachedMouseImage;
-                    }
+                    if (s != null) return Image.FromStream(s);
                 }
             }
             catch { }

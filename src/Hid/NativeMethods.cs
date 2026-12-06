@@ -170,5 +170,10 @@ namespace Jdm11Control.Hid
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.U1)]
         public static extern bool SetProcessDPIAware();
+
+        public const int QUNS_ACCEPTS_NOTIFICATIONS = 5;
+
+        [DllImport("shell32.dll")]
+        public static extern int SHQueryUserNotificationState(out int pquns);
     }
 }
